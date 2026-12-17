@@ -5,15 +5,23 @@ OrcaSlicer loads one ``.py`` file per plugin folder, so this embeds flashforge-c
 ``dist/flashforge-adventurer-5m/flashforge_tab.py``. The embedded modules are registered as the
 ``flashforge_core`` package at import time, so the plugin code is identical in both forms.
 
-    python build.py             # build
-    python build.py --install   # build and copy into OrcaSlicer's plugin folder
+    python build.py                  # build
+    python build.py --install        # build and copy into OrcaSlicer's plugin folder
+    python build.py --print-build-id # print the build's id (CI uses it as the release tag)
+
+Each build carries a ``BUILD_ID`` such as ``v0.6.0-3020b4c-core.1932686``: the plugin version, this
+repo's commit and flashforge-core's commit. The Update button compares it with the latest release.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import importlib.util
+import json
+import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,6 +76,44 @@ def package_dir() -> Path:
     return Path(next(iter(spec.submodule_search_locations)))
 
 
+def plugin_version(header: str) -> str:
+    match = re.search(r'^# version = "([^"]+)"', header, re.M)
+    if not match:
+        raise SystemExit("no version in the PEP 723 block of flashforge_tab.py")
+    return match.group(1)
+
+
+def repo_commit() -> str:
+    """This repo's short commit, with ``-dirty`` for uncommitted changes (outside dist/)."""
+    git = shutil.which("git")
+    if not git:
+        return "nogit"
+    try:
+        sha = subprocess.run(  # noqa: S603  (fixed arguments)
+            [git, "rev-parse", "--short=7", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = subprocess.run(  # noqa: S603
+            [git, "status", "--porcelain", "--", ".", ":!dist"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "nogit"
+    return f"{sha}-dirty" if dirty else sha
+
+
+def core_commit() -> str:
+    """flashforge-core's commit, from pip's record of the git install; ``local`` for other installs."""
+    try:
+        direct = importlib.metadata.distribution("flashforge-core").read_text("direct_url.json") or ""
+        commit = json.loads(direct).get("vcs_info", {}).get("commit_id", "")
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        commit = ""
+    return commit[:7] or "local"
+
+
+def make_build_id(header: str) -> str:
+    return f"v{plugin_version(header)}-{repo_commit()}-core.{core_commit()}"
+
+
 def build() -> str:
     header, body = split_header((HERE / "flashforge_tab.py").read_text(encoding="utf-8"))
     if FUTURE not in body:
@@ -83,6 +129,7 @@ def build() -> str:
         f"\n_EMBEDDED_MODULES = {modules!r}\n",
         LOADER,
         f"\nPAGE_HTML = {page!r}\n",
+        f"\nBUILD_ID = {make_build_id(header)!r}\n",
         body,
     ]
     return "".join(parts)
@@ -101,7 +148,11 @@ def plugin_dir() -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--install", action="store_true", help="copy the plugin into OrcaSlicer's plugin folder")
+    parser.add_argument("--print-build-id", action="store_true", help="print the build id and exit")
     args = parser.parse_args()
+    if args.print_build_id:
+        print(make_build_id(split_header((HERE / "flashforge_tab.py").read_text(encoding="utf-8"))[0]))
+        return
     text = build()
     compile(text, str(OUT), "exec")  # fail early on a syntax error
     OUT.parent.mkdir(parents=True, exist_ok=True)

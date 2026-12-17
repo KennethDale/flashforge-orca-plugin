@@ -93,7 +93,12 @@
   .chip.running { color: var(--blue); background: color-mix(in srgb, var(--blue) 20%, transparent); }
   .muted { color: var(--muted); }
 
-  #settings[hidden] { display: none; }
+  #settings[hidden], #update-badge[hidden], #u-install[hidden], #u-notes[hidden] { display: none; }
+  #update-badge { flex: none; color: var(--orca-accent-fg, #fff); background: var(--accent); border: none; border-radius: 99px; padding: 4px 12px; font-weight: 600; }
+  .update { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 14px; display: grid; gap: 8px; }
+  .update .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .update .row button { flex: none; }
+  #u-notes { white-space: pre-wrap; color: var(--muted); font-size: .85rem; margin: 0; max-height: 160px; overflow: auto; }
   .form { display: grid; grid-template-columns: max-content 1fr; gap: 10px 12px; align-items: center; }
   .form input[type=text], .form input[type=password] { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
   #found { grid-column: 2; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -112,6 +117,7 @@
   <h1 id="name">Adventurer 5M</h1>
   <span class="spacer"></span>
   <span id="updated"></span>
+  <button id="update-badge" type="button" title="A newer version of the plugin is available" hidden>Update available</button>
   <button id="gear" class="link" type="button" title="Settings">⚙ Settings</button>
 </header>
 
@@ -150,6 +156,16 @@
       <div class="buttons"><button class="primary" type="submit">Save and reconnect</button><button id="s-close" type="button">Close</button></div>
     </form>
     <p id="settings-msg" class="ok" hidden></p>
+    <div class="update">
+      <h2>Plugin version</h2>
+      <div class="row"><span>Installed: <strong id="u-current">–</strong></span><span id="u-latest" class="muted"></span></div>
+      <div class="row">
+        <button id="u-check" type="button">Check for updates</button>
+        <button id="u-install" class="primary" type="button" hidden>Update</button>
+        <span id="u-msg" class="muted"></span>
+      </div>
+      <pre id="u-notes" hidden></pre>
+    </div>
   </section>
 
   <div class="col">
@@ -446,6 +462,24 @@ $("s-find").onclick = () => {
   send({ type: "discover" });
 };
 
+// ---- plugin updates --------------------------------------------------------------------------------
+function renderUpdate(u) {
+  $("u-current").textContent = u.current || "–";
+  $("u-latest").textContent = u.latest && u.latest !== u.current ? `Latest: ${u.latest}` : "";
+  $("u-msg").textContent = u.message || "";
+  $("u-check").disabled = Boolean(u.busy);
+  $("u-install").hidden = !(u.available && u.can_update);
+  $("u-install").disabled = Boolean(u.busy);
+  $("u-install").textContent = u.latest ? `Update to ${u.latest}` : "Update";
+  $("u-notes").hidden = !(u.available && u.notes);
+  $("u-notes").textContent = u.notes || "";
+  $("update-badge").hidden = !(u.available || u.installed);
+  $("update-badge").textContent = u.installed ? "Restart OrcaSlicer to finish updating" : "Update available";
+}
+$("u-check").onclick = () => send({ type: "check_update" });
+$("u-install").onclick = () => send({ type: "install_update" });
+$("update-badge").onclick = () => { $("settings").hidden = false; if (settings.settings) fillSettings(); $("settings").scrollIntoView({ behavior: "smooth" }); };
+
 $("gear").onclick = () => { $("settings").hidden = !$("settings").hidden; $("settings-msg").hidden = true; if (settings.settings) fillSettings(); };
 $("s-close").onclick = () => { $("settings").hidden = true; };
 $("settings-form").onsubmit = (e) => {
@@ -494,7 +528,8 @@ window.orca.onMessage((m) => {
       $("s-find-msg").textContent = m.printers.length ? `Found ${m.printers.length}.` : "No printers answered. Is it on and on this network?";
       renderFound(m.printers);
       break;
-    case "settings": settings = m; if (!$("settings").hidden) fillSettings(); break;
+    case "settings": settings = m; if (!$("settings").hidden) fillSettings(); if (m.update) renderUpdate(m.update); break;
+    case "update": renderUpdate(m.update); break;
     case "setup":
       cameraUrl = ""; render({ phase: "unknown" });
       banner(settings.discovered && settings.discovered.length > 1

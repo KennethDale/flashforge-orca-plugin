@@ -1,0 +1,55 @@
+name: Release
+
+# Publishes the single-file plugin as a GitHub release whenever its build changes: a push to main,
+# or (checked daily) a new flashforge-core commit. The plugin's Update button installs the latest
+# release. The release tag is the build id, e.g. v0.6.0-3020b4c-core.1932686.
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" # OrcaSlicer 2.5 bundles Python 3.12
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q
+      - name: Build
+        id: build
+        run: |
+          python build.py
+          tag="$(python build.py --print-build-id)"
+          case "$tag" in *dirty*|*nogit*|*core.local*) echo "unexpected build id $tag" >&2; exit 1;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already released"; exit 0
+          fi
+          core="${TAG##*-core.}"
+          core_subject="$(gh api "repos/KennethDale/flashforge-core/commits/$core" --jq '.commit.message' | head -n1 || true)"
+          {
+            echo "Plugin: $(git log -1 --format=%s) ($(git rev-parse --short=7 HEAD))"
+            echo "flashforge-core: ${core_subject:-$core} ($core)"
+            echo
+            echo "Install from the plugin: Device tab → ⚙ Settings → Update, or Plugins → Adventurer 5M device page → Run."
+          } > notes.md
+          gh release create "$TAG" dist/flashforge-adventurer-5m/flashforge_tab.py \
+            --title "$TAG" --notes-file notes.md --latest

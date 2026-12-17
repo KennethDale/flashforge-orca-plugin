@@ -6,7 +6,7 @@
 # name = "FlashForge Adventurer 5M"
 # description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-orca-plugin."
 # author = "Kenneth Dale"
-# version = "0.5.0"
+# version = "0.6.0"
 # ///
 # pyright: reportAttributeAccessIssue=false
 # (the ``orca`` module only exists inside OrcaSlicer, so its attributes are unknown to the checker)
@@ -30,9 +30,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import http.client
 import json
 import os
+import ssl
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -108,6 +112,130 @@ def browser_page() -> str:
     return _page().replace("</head>", BROWSER_BRIDGE + "</head>", 1)
 
 
+# --- updates ------------------------------------------------------------------------------------
+# CI publishes every build of the single-file plugin as a GitHub release (see .github/workflows).
+# The release tag is the build's BUILD_ID, which build.py writes into the file.
+REPO = "KennethDale/flashforge-orca-plugin"
+RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+ASSET_NAME = "flashforge_tab.py"
+UPDATE_HOSTS = ("api.github.com", "github.com")  # plus *.githubusercontent.com for the download itself
+UPDATE_CHECK_INTERVAL = 24 * 3600
+UPDATE_RETRY_DELAY = 3.0  # seconds between attempts while OrcaSlicer's permission prompt is open
+MAX_DOWNLOAD = 8 * 1024 * 1024
+
+
+class UpdateError(Exception):
+    """Checking for or installing an update failed; the message is shown to the user."""
+
+
+def build_id() -> str:
+    """This file's build, e.g. ``v0.6.0-3020b4c-core.1932686``; empty when running from a source checkout."""
+    value = globals().get("BUILD_ID")
+    return value if isinstance(value, str) else ""
+
+
+def _ssl_context() -> ssl.SSLContext:
+    # OrcaSlicer's bundled Python may not find the system certificates; httpx brings certifi along.
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def _allowed_update_host(host: str) -> bool:
+    return host in UPDATE_HOSTS or host.endswith(".githubusercontent.com")
+
+
+def http_get(url: str, accept: str = "*/*", limit: int = MAX_DOWNLOAD, redirects: int = 5) -> bytes:
+    """GET over HTTPS from GitHub only, following redirects. Uses http.client (not urllib) so OrcaSlicer's
+    permission check sees stable host names rather than each signed download URL."""
+    for _ in range(redirects + 1):
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or not _allowed_update_host(parts.hostname):
+            raise UpdateError(f"Refusing to download from {parts.hostname or url}.")
+        conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443, timeout=20, context=_ssl_context())
+        try:
+            path = parts.path + (f"?{parts.query}" if parts.query else "")
+            conn.request("GET", path or "/", headers={"Accept": accept, "User-Agent": "flashforge-orca-plugin"})
+            response = conn.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.getheader("Location") or ""
+                url = location if "://" in location else f"https://{parts.hostname}{location}"
+                continue
+            if response.status == 404:
+                raise UpdateError("No release has been published yet.")
+            if response.status != 200:
+                raise UpdateError(f"GitHub answered {response.status} {response.reason}.")
+            data = response.read(limit + 1)
+            if len(data) > limit:
+                raise UpdateError("The download is unexpectedly large.")
+            return data
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, PermissionError):
+                raise  # OrcaSlicer's permission prompt: the caller retries
+            raise UpdateError(f"Could not reach GitHub: {error}") from error
+        finally:
+            conn.close()
+    raise UpdateError("Too many redirects.")
+
+
+def latest_release() -> dict[str, Any]:
+    """The newest published build: tag, download URL, sha256 (if GitHub gives one) and notes."""
+    try:
+        release = json.loads(http_get(RELEASES_API, "application/vnd.github+json", 1024 * 1024))
+    except ValueError as error:
+        raise UpdateError("GitHub returned something unexpected.") from error
+    asset = next((a for a in release.get("assets", []) if a.get("name") == ASSET_NAME), None)
+    if not isinstance(release.get("tag_name"), str) or not asset:
+        raise UpdateError("The latest release has no plugin file.")
+    digest = asset.get("digest") or ""
+    return {
+        "tag": release["tag_name"],
+        "url": asset.get("browser_download_url", ""),
+        "sha256": digest.removeprefix("sha256:") if digest.startswith("sha256:") else "",
+        "notes": (release.get("body") or "")[:2000],
+        "published": release.get("published_at") or "",
+    }
+
+
+def verify_build(data: bytes, release: dict[str, Any]) -> str:
+    """Check a downloaded plugin file before it replaces this one; returns its text."""
+    if release.get("sha256") and hashlib.sha256(data).hexdigest() != release["sha256"]:
+        raise UpdateError("The download is corrupt (checksum mismatch).")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise UpdateError("The download is not a plugin file.") from error
+    if not text.startswith("# /// script") or f"BUILD_ID = {release['tag']!r}" not in text:
+        raise UpdateError("The download is not the expected plugin build.")
+    try:
+        compile(text, ASSET_NAME, "exec")
+    except SyntaxError as error:
+        raise UpdateError("The download is not valid Python.") from error
+    return text
+
+
+def plugin_file() -> Path | None:
+    """This plugin's installed file, or None when it isn't running from OrcaSlicer's plugin folder."""
+    path = Path(globals().get("__file__") or "")
+    if path.name == ASSET_NAME and "orca_plugins" in path.parts and build_id():
+        return path
+    return None
+
+
+def install_build(text: str, target: Path, backup_dir: Path | None) -> None:
+    """Replace the plugin file (atomically), keeping the previous build in ``backup_dir``."""
+    if backup_dir is not None:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            (backup_dir / "flashforge_tab.previous.py").write_bytes(target.read_bytes())
+    tmp = target.with_name(target.name + ".new")  # not *.py: the folder must hold one plugin file
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, target)
+
+
 def merge_settings(*layers: str | dict[str, Any] | None) -> dict[str, Any]:
     """Defaults overlaid with each layer in turn; unknown keys and bad types are dropped."""
     out = dict(DEFAULTS)
@@ -153,8 +281,25 @@ class Service:
         notify: Callable[[str, str], None] | None = None,
         preset_host: str = "",
         discovery_probes: tuple[tuple[str, int], ...] | None = None,
+        plugin_path: Path | None = None,
+        auto_update_check: bool = False,
     ) -> None:
         self.base_config = base_config
+        self.plugin_path = plugin_path  # the installed plugin file that Update replaces; None: can't update
+        self.auto_update_check = auto_update_check
+        self.update: dict[str, Any] = {
+            "current": build_id() or "development copy",
+            "can_update": plugin_path is not None,
+            "latest": "",
+            "available": False,
+            "busy": False,
+            "installed": False,
+            "message": "",
+            "notes": "",
+            "checked": None,
+        }
+        self._release: dict[str, Any] | None = None
+        self._notified_tag = ""
         self.data_dir = data_dir
         self.notify = notify
         self.preset_host = preset_host
@@ -258,13 +403,15 @@ class Service:
         self._stop = asyncio.Event()
         self.store = self._open_store()
         web_retry = None if await self._start_web() else asyncio.create_task(self._keep_trying_web())
+        update_task = asyncio.create_task(self._auto_check_updates()) if self.auto_update_check else None
         await self._restart_monitor()
         self._ready.set()
         try:
             await self._stop.wait()
         finally:
-            if web_retry:
-                web_retry.cancel()
+            for task in (web_retry, update_task):
+                if task:
+                    task.cancel()
             await self._stop_monitor()
             for queue in self._clients.values():
                 with contextlib.suppress(asyncio.QueueFull):
@@ -363,6 +510,95 @@ class Service:
 
         self._call(apply)
 
+    # --- updates ------------------------------------------------------------------------------
+    def _set_update(self, **changes: Any) -> None:
+        self.update.update(changes)
+        self.broadcast({"type": "update", "update": dict(self.update)})
+
+    async def _github(self, func: Callable[..., Any], *args: Any, attempts: int = 5) -> Any:
+        """Run a blocking GitHub call off the loop. OrcaSlicer refuses the attempt that raises its
+        permission prompt, so keep trying for a little while the user answers it."""
+        for attempt in range(attempts):
+            try:
+                return await asyncio.to_thread(func, *args)
+            except PermissionError as error:
+                if attempt == attempts - 1:
+                    raise UpdateError("OrcaSlicer didn't allow the plugin to reach GitHub.") from error
+                self._set_update(message="OrcaSlicer is asking to let the plugin reach GitHub: answer Yes.")
+                await asyncio.sleep(UPDATE_RETRY_DELAY)
+
+    async def check_update(self, quiet: bool = False) -> dict[str, Any]:
+        """Look up the latest release. ``quiet`` (the automatic check) gives up on permission prompts."""
+        if self.update["busy"]:
+            return dict(self.update)
+        self._set_update(busy=True, message="Checking for updates…")
+        try:
+            release = await self._github(latest_release, attempts=1 if quiet else 5)
+        except (UpdateError, PermissionError) as error:
+            self._set_update(busy=False, message="" if quiet else str(error))
+            return dict(self.update)
+        self._release = release
+        current = build_id()
+        available = bool(current) and release["tag"] != current and not self.update["installed"]
+        if not current:
+            message = "This is a development copy; install a release build to update from here."
+        elif self.update["installed"]:
+            message = "Update installed: restart OrcaSlicer to use it."
+        else:
+            message = f"Update available: {release['tag']}" if available else "You have the latest version."
+        self._set_update(
+            busy=False,
+            latest=release["tag"],
+            available=available,
+            notes=release["notes"],
+            checked=time.time(),
+            message=message,
+        )
+        if available and release["tag"] != self._notified_tag and self.notify:
+            self._notified_tag = release["tag"]
+            with contextlib.suppress(Exception):
+                self.notify(
+                    "update", f"Update available ({release['tag']}). Open the Device tab, ⚙ Settings, to install it."
+                )
+        return dict(self.update)
+
+    async def install_update(self) -> dict[str, Any]:
+        if self.plugin_path is None:
+            self._set_update(message="This copy can't update itself: it isn't running from OrcaSlicer's plugin folder.")
+            return dict(self.update)
+        if self.update["busy"]:
+            return dict(self.update)
+        if not self._release or not self.update["available"]:
+            await self.check_update()
+            if not self.update["available"]:
+                return dict(self.update)
+        release = self._release
+        assert release is not None
+        self._set_update(busy=True, message=f"Downloading {release['tag']}…")
+        try:
+            data = await self._github(http_get, release["url"])
+            text = verify_build(data, release)
+            install_build(text, self.plugin_path, self.data_dir)
+        except (UpdateError, OSError) as error:
+            self._set_update(busy=False, message=f"Update failed: {error}")
+            return dict(self.update)
+        self._set_update(
+            busy=False,
+            available=False,
+            installed=True,
+            message=f"Installed {release['tag']}: restart OrcaSlicer to use it.",
+        )
+        if self.notify:
+            with contextlib.suppress(Exception):
+                self.notify("update", f"Updated to {release['tag']}. Restart OrcaSlicer to use it.")
+        return dict(self.update)
+
+    async def _auto_check_updates(self) -> None:
+        await asyncio.sleep(20)  # let the printer connection settle first
+        while True:
+            await self.check_update(quiet=True)
+            await asyncio.sleep(UPDATE_CHECK_INTERVAL)
+
     # --- messages -----------------------------------------------------------------------------
     def state_message(self, state: dict[str, Any] | None = None) -> dict[str, Any]:
         monitor = self.monitor
@@ -393,6 +629,7 @@ class Service:
             "preset_host": self.preset_host,
             "web_url": f"http://127.0.0.1:{self.web_port}/" if self.web_port else "",
             "web_error": self.web_error,
+            "update": dict(self.update),
         }
 
     def status_text(self) -> str:
@@ -416,6 +653,7 @@ class Service:
             )
         if not s["check_code"]:
             lines.append("CheckCode: not set (enter it in the Device tab)")
+        lines.append(f"Version: {self.update['current']}")
         return "\n".join(lines)
 
     def history(self) -> list[dict[str, Any]]:
@@ -447,6 +685,10 @@ class Service:
             reply(self.hello_message())
         elif kind == "command":
             reply(await self._command(msg))
+        elif kind == "check_update":
+            await self.check_update()
+        elif kind == "install_update":
+            await self.install_update()
         elif kind == "discover":
             reply({"type": "discovered", "printers": await self._discover()})
         elif kind == "save_settings":
@@ -636,7 +878,14 @@ class DevicePage(orca.script.ScriptPluginCapabilityBase):
             data_dir: Path | None = Path(orca.host.plugin.storage())
         except Exception:
             data_dir = None
-        self._service = Service(self.get_config(), data_dir, self._notify, preset_printer_host())
+        self._service = Service(
+            self.get_config(),
+            data_dir,
+            self._notify,
+            preset_printer_host(),
+            plugin_path=plugin_file(),
+            auto_update_check=True,
+        )
         self._service.start()
 
     def on_unload(self) -> None:
@@ -648,7 +897,46 @@ class DevicePage(orca.script.ScriptPluginCapabilityBase):
         service: Service | None = getattr(self, "_service", None)
         if not service:
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "The plugin is not running.")
-        return orca.ExecutionResult.success(service.status_text())
+        status = service.status_text()
+        # Runs on OrcaSlicer's UI thread, where its permission prompts wait for the answer.
+        try:
+            release = latest_release()
+        except (UpdateError, OSError) as error:
+            return orca.ExecutionResult.success(f"{status}\nUpdate check failed: {error}")
+        current = build_id()
+        if not current or release["tag"] == current or service.update["installed"]:
+            note = (
+                "development copy"
+                if not current
+                else "restart OrcaSlicer to use the update"
+                if service.update["installed"]
+                else "up to date"
+            )
+            return orca.ExecutionResult.success(f"{status}\nLatest release: {release['tag']} ({note})")
+        if service.plugin_path is None:
+            return orca.ExecutionResult.success(f"{status}\nUpdate available: {release['tag']}")
+        answer = orca.host.ui.message(
+            f"Version {release['tag']} is available (you have {current}).\n\n{release['notes']}\n\nUpdate now?",
+            title="FlashForge Adventurer 5M",
+            buttons="yes_no",
+            icon="question",
+        )
+        if answer != "yes":
+            return orca.ExecutionResult.success(f"{status}\nUpdate available: {release['tag']}")
+        try:
+            text = verify_build(http_get(release["url"]), release)
+            install_build(text, service.plugin_path, service.data_dir)
+        except (UpdateError, OSError) as error:
+            return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, f"Update failed: {error}")
+        service._call(
+            lambda: service._set_update(
+                latest=release["tag"],
+                available=False,
+                installed=True,
+                message=f"Installed {release['tag']}: restart OrcaSlicer to use it.",
+            )
+        )
+        return orca.ExecutionResult.success(f"Updated to {release['tag']}. Restart OrcaSlicer to use it.")
 
     def _notify(self, kind: str, text: str) -> None:
         levels = orca.host.ui.NotificationLevel
@@ -672,5 +960,6 @@ class FlashForgePlugin(orca.base):
         host = preset_printer_host()
         if host:
             sockets += [f"('{host}', {DEFAULTS['tcp_port']})", f"('{host}', {DEFAULTS['api_port']})"]
-        orca.request_permissions(threading=True, network_socket=sockets)
+        # Update checks: OrcaSlicer reports http.client connections by host name.
+        orca.request_permissions(threading=True, network_socket=sockets, network_http=list(UPDATE_HOSTS))
         orca.register_capability(DevicePage)

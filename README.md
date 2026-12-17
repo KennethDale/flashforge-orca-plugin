@@ -21,6 +21,9 @@ login. Sending prints still goes through OrcaSlicer's built-in FlashForge print 
 
 ## Install
 
+Download `flashforge_tab.py` from the [latest release](https://github.com/KennethDale/flashforge-orca-plugin/releases/latest)
+and install it with the **Install plugin** button in **File → Plugins**. Or build it yourself:
+
 ```sh
 git clone https://github.com/KennethDale/flashforge-orca-plugin.git && cd flashforge-orca-plugin
 python -m venv .venv && . .venv/bin/activate
@@ -28,14 +31,7 @@ pip install -r requirements-dev.txt
 python build.py --install
 ```
 
-The build embeds the latest `main` of [flashforge-core](https://github.com/KennethDale/flashforge-core). To pick up
-newer core changes later, reinstall it and rebuild:
-
-```sh
-git pull
-pip install --upgrade --force-reinstall --no-deps -r requirements-dev.txt
-python build.py --install
-```
+The build embeds the latest `main` of [flashforge-core](https://github.com/KennethDale/flashforge-core).
 
 Then restart OrcaSlicer, open **File → Plugins**, and enable **FlashForge Adventurer 5M**
 and its one capability, **Adventurer 5M device page** (expand the plugin's row to see it).
@@ -102,6 +98,37 @@ holds the less common settings:
 | `poll_active` / `poll_idle` | `2` / `5` | Seconds between polls |
 | `tcp_port`, `api_port`, `camera_port` | `8899`, `8898`, `8080` | Only if you changed them |
 | `web_port` | `18898` | Port of the local page for the Device tab |
+
+## Updates
+
+Every change to the plugin, and every new flashforge-core commit (checked daily), is built by CI and
+published as a [release](https://github.com/KennethDale/flashforge-orca-plugin/releases). Its tag is
+the build id, for example `v0.6.0-3020b4c-core.1932686`: the plugin version, the plugin commit, and
+the core commit.
+
+- The plugin checks for a new release when OrcaSlicer starts, and then once a day. When one is out,
+  the Device page shows **Update available** and OrcaSlicer shows a notification. Nothing installs
+  without a click.
+- To update, open **⚙ Settings → Plugin version** and click **Update**. Or, in **File → Plugins**,
+  click **Run** on *Adventurer 5M device page*: it checks, shows the release notes, and asks before
+  installing.
+- Restart OrcaSlicer to run the new version.
+
+The update downloads only from GitHub over HTTPS. It checks the file against the checksum GitHub
+publishes, and checks that it carries the expected build id and compiles before replacing the plugin
+file. The previous build is kept as `flashforge_tab.previous.py` in the plugin's data folder.
+
+The first check asks OrcaSlicer's permission to reach GitHub. A copy you built yourself with
+`build.py` offers any newer release. A development copy (run from the source checkout) can't update
+itself.
+
+To build a newer core yourself instead:
+
+```sh
+git pull
+pip install --upgrade --force-reinstall --no-deps -r requirements-dev.txt
+python build.py --install
+```
 
 ## Notes
 

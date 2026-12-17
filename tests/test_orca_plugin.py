@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import socket
 import subprocess
@@ -22,19 +21,6 @@ from flashforge_core.simulator import CHECK_CODE, SERIAL, SimPrinter
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT
-
-
-@pytest.fixture
-def plugin() -> Iterator[ModuleType]:
-    fake_orca.reset()
-    sys.modules["orca"] = fake_orca  # type: ignore[assignment]
-    spec = importlib.util.spec_from_file_location("ffm_orca_tab_under_test", PLUGIN_DIR / "flashforge_tab.py")
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.__dict__["PROBES"] = ()  # keep discovery off the real network
-    yield module
-    sys.modules.pop("orca", None)
 
 
 @pytest.fixture
@@ -296,6 +282,7 @@ g = runpy.run_path({str(built)!r})
 import flashforge_core.monitor as m
 assert m.__file__.startswith("<embedded"), m.__file__
 assert g["DevicePage"]().get_name() == "Adventurer 5M device page"
+assert g["build_id"]().startswith("v") and "-core." in g["build_id"](), g["build_id"]()
 assert "<html" in g["browser_page"]()
 g["FlashForgePlugin"]().register_capabilities()
 print("ok")
