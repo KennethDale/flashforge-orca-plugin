@@ -28,6 +28,15 @@ pip install -r requirements-dev.txt
 python build.py --install
 ```
 
+The build embeds the latest `main` of [flashforge-core](https://github.com/KennethDale/flashforge-core). To pick up
+newer core changes later, reinstall it and rebuild:
+
+```sh
+git pull
+pip install --upgrade --force-reinstall --no-deps -r requirements-dev.txt
+python build.py --install
+```
+
 Then restart OrcaSlicer, open **File → Plugins**, and enable **FlashForge Adventurer 5M**
 and its one capability, **Adventurer 5M device page** (expand the plugin's row to see it).
 
