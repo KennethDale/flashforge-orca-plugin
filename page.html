@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Adventurer 5M</title>
+<style>
+  :root {
+    --bg: var(--orca-bg, #1e1e1e); --fg: var(--orca-fg, #e8edf2); --muted: var(--orca-muted, #8b99a8);
+    --line: var(--orca-border, #3a3f45); --accent: var(--orca-accent, #009688);
+    --card: color-mix(in srgb, var(--fg) 4%, var(--bg));
+    --good: #2fbf71; --warn: #f0a020; --bad: #e5484d; --blue: #4a9eff; --orange: #ff7a2f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 var(--orca-font, system-ui, -apple-system, sans-serif); }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 20px 4px; }
+  header h1 { font-size: 1.15rem; margin: 0; }
+  header .spacer { flex: 1; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+  .dot.on { background: var(--good); } .dot.off { background: var(--bad); }
+  #updated { color: var(--muted); font-size: .8rem; }
+  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(340px, 1.2fr); gap: 14px; padding: 10px 20px 24px; max-width: 1400px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .col { display: grid; gap: 14px; align-content: start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  h2 { font-size: .75rem; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+  .banner { grid-column: 1 / -1; margin: 0; padding: 9px 14px; border-radius: 8px; border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--bg)); }
+  .banner[hidden] { display: none; }
+
+  .job { display: grid; grid-template-columns: 140px 1fr; gap: 18px; align-items: center; }
+  .ring-wrap { position: relative; width: 140px; height: 140px; }
+  .ring { width: 100%; height: 100%; transform: rotate(-90deg); }
+  .ring circle { fill: none; stroke-width: 9; }
+  .ring .track { stroke: var(--line); }
+  .ring .arc { stroke: var(--good); stroke-linecap: round; stroke-dasharray: 326.7; stroke-dashoffset: 326.7; transition: stroke-dashoffset .6s ease; }
+  [data-phase="paused"] .arc, [data-phase="heating"] .arc { stroke: var(--warn); }
+  [data-phase="error"] .arc { stroke: var(--bad); }
+  .ring-text { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
+  .pct { font-size: 1.9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .phase { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .file { font-weight: 600; margin-bottom: 10px; overflow-wrap: anywhere; min-height: 1.4em; }
+  dl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin: 0; }
+  dt { font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  [data-phase="idle"] dl, [data-phase="offline"] dl, [data-phase="unknown"] dl { opacity: .45; }
+
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { font: inherit; font-weight: 600; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; cursor: pointer; flex: 1 1 auto; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: progress; }
+  button[hidden] { display: none; }
+  button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
+  button.danger.armed { background: var(--bad); color: #fff; }
+  button.primary { background: var(--accent); color: var(--orca-accent-fg, #fff); border-color: var(--accent); }
+  button[aria-pressed="true"] { background: color-mix(in srgb, var(--warn) 22%, var(--bg)); border-color: var(--warn); }
+  button.link { flex: none; background: none; border: none; color: var(--muted); padding: 4px 6px; font-weight: 500; }
+  .error { color: var(--bad); margin: 10px 0 0; }
+  .error[hidden], .ok[hidden] { display: none; }
+  .ok { color: var(--good); margin: 10px 0 0; }
+
+  .readouts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 8px; }
+  .readouts > div { display: grid; }
+  .label { font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .value { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .target { font-size: .8rem; color: var(--muted); }
+  .sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 4px; }
+  canvas { width: 100%; height: 170px; display: block; }
+
+  .cam-box { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; display: grid; place-items: center; color: #aaa; }
+  .cam-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cam-box img[hidden], #cam-msg[hidden] { display: none; }
+
+  ul.list { list-style: none; margin: 0; padding: 0; }
+  .list li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .list li:first-child { border-top: 0; padding-top: 0; }
+  .list .name { font-weight: 600; overflow-wrap: anywhere; }
+  .list .meta { color: var(--muted); font-size: .8rem; }
+  .chip { align-self: center; grid-row: 1 / span 2; grid-column: 2; font-size: .72rem; font-weight: 700; padding: 2px 9px; border-radius: 99px; background: var(--line); }
+  .chip.complete { color: var(--good); background: color-mix(in srgb, var(--good) 20%, transparent); }
+  .chip.cancelled, .chip.unknown { color: var(--warn); background: color-mix(in srgb, var(--warn) 20%, transparent); }
+  .chip.error { color: var(--bad); background: color-mix(in srgb, var(--bad) 20%, transparent); }
+  .chip.running { color: var(--blue); background: color-mix(in srgb, var(--blue) 20%, transparent); }
+  .muted { color: var(--muted); }
+
+  #settings[hidden] { display: none; }
+  .form { display: grid; grid-template-columns: max-content 1fr; gap: 10px 12px; align-items: center; }
+  .form input[type=text], .form input[type=password] { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
+  .hint { grid-column: 2; color: var(--muted); font-size: .8rem; margin-top: -6px; }
+</style>
+</head>
+<body data-phase="unknown">
+<header>
+  <span id="dot" class="dot"></span>
+  <h1 id="name">Adventurer 5M</h1>
+  <span class="spacer"></span>
+  <span id="updated"></span>
+  <button id="gear" class="link" type="button" title="Settings">⚙ Settings</button>
+</header>
+
+<main>
+  <p id="banner" class="banner" hidden></p>
+
+  <section id="settings" class="card" style="grid-column: 1 / -1" hidden>
+    <h2>Printer connection</h2>
+    <form id="settings-form" class="form" autocomplete="off">
+      <label for="s-host">IP address</label>
+      <input id="s-host" type="text" placeholder="from the printer preset">
+      <span id="s-host-hint" class="hint"></span>
+      <label for="s-code">CheckCode</label>
+      <input id="s-code" type="password" placeholder="printer screen: Settings → Network">
+      <span class="hint">Needed for file name, time left, layers and the controls. The printer must be in LAN-only mode.</span>
+      <label for="s-serial">Serial number</label>
+      <input id="s-serial" type="text" placeholder="read from the printer">
+      <label for="s-camera">Camera</label>
+      <label><input id="s-camera" type="checkbox"> Show the printer's camera</label>
+      <label for="s-notify">Notifications</label>
+      <label><input id="s-notify" type="checkbox"> Notify in OrcaSlicer when a print ends or pauses</label>
+      <span></span>
+      <div class="buttons"><button class="primary" type="submit">Save and reconnect</button><button id="s-close" type="button">Close</button></div>
+    </form>
+    <p id="settings-msg" class="ok" hidden></p>
+  </section>
+
+  <div class="col">
+    <section class="card job">
+      <div class="ring-wrap">
+        <svg class="ring" viewBox="0 0 120 120"><circle class="track" cx="60" cy="60" r="52"></circle><circle id="arc" class="arc" cx="60" cy="60" r="52"></circle></svg>
+        <div class="ring-text"><div id="pct" class="pct">–</div><div id="phase" class="phase">Connecting…</div></div>
+      </div>
+      <div>
+        <div id="file" class="file"></div>
+        <dl>
+          <div><dt>Remaining</dt><dd id="remaining">–</dd></div>
+          <div><dt>Done at</dt><dd id="eta">–</dd></div>
+          <div><dt>Elapsed</dt><dd id="elapsed">–</dd></div>
+          <div><dt>Layer</dt><dd id="layer">–</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="card" id="controls" hidden>
+      <h2>Controls</h2>
+      <div class="buttons">
+        <button id="pause" type="button" hidden>Pause</button>
+        <button id="resume" type="button" hidden>Resume</button>
+        <button id="cancel" type="button" class="danger" hidden>Cancel print</button>
+        <button id="light" type="button" aria-pressed="false" hidden>Light</button>
+      </div>
+      <p id="control-error" class="error" hidden></p>
+    </section>
+
+    <section class="card">
+      <h2>Temperatures</h2>
+      <div class="readouts">
+        <div><span class="label"><span class="sw" style="background:var(--orange)"></span>Nozzle</span><span id="nozzle" class="value">–</span><span id="nozzle-t" class="target"></span></div>
+        <div><span class="label"><span class="sw" style="background:var(--blue)"></span>Bed</span><span id="bed" class="value">–</span><span id="bed-t" class="target"></span></div>
+        <div><span class="label">Chamber</span><span id="chamber" class="value">–</span><span id="fan" class="target"></span></div>
+      </div>
+      <canvas id="chart"></canvas>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="card" id="camera-card">
+      <h2>Camera</h2>
+      <div class="cam-box"><img id="cam" alt="Printer camera" hidden><span id="cam-msg">Camera off</span></div>
+    </section>
+
+    <section class="card">
+      <h2>History</h2>
+      <ul id="history" class="list"><li class="muted">Nothing yet.</li></ul>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const CIRC = 2 * Math.PI * 52;
+const LABEL = { printing: "Printing", heating: "Heating", paused: "Paused", idle: "Ready", done: "Finished", error: "Error",
+  cancelling: "Cancelling", calibrating: "Calibrating", busy: "Busy", offline: "Offline", unknown: "…" };
+const ACTIVE = ["printing", "paused", "heating"];
+let state = {}, temps = [], cameraUrl = "", settings = {}, nextId = 1;
+const pending = new Map();
+
+const send = (msg) => window.orca.postMessage(msg);
+
+function duration(sec) {
+  if (sec == null || !isFinite(sec)) return "–";
+  const s = Math.max(0, Math.round(sec)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, "0")} min` : m ? `${m} min` : `${s} s`;
+}
+const clock = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const temp = (v) => v == null ? "–" : `${Math.round(v)}°`;
+const prettyFile = (n) => (n || "").replace(/(\.gcode)?\.(gcode|gx|3mf)$/i, "");
+
+function banner(text) { $("banner").hidden = !text; $("banner").textContent = text || ""; }
+
+function render(s) {
+  state = s || {};
+  const phase = state.phase || "unknown";
+  document.body.dataset.phase = phase;
+  $("name").textContent = state.name || "Adventurer 5M";
+  $("dot").className = "dot " + (state.online ? "on" : state.phase === "offline" ? "off" : "");
+  $("phase").textContent = LABEL[phase] || phase;
+  const active = ACTIVE.includes(phase), show = active || phase === "done";
+  const pct = state.progress != null && show ? state.progress : null;
+  $("pct").textContent = pct != null ? `${Math.round(pct)}%` : "–";
+  $("arc").style.strokeDashoffset = String(CIRC * (1 - (pct || 0) / 100));
+  $("file").textContent = show ? prettyFile(state.file) : "";
+  $("remaining").textContent = active ? duration(state.remaining) : "–";
+  $("eta").textContent = active && state.remaining != null ? clock(new Date(Date.now() + state.remaining * 1000)) : "–";
+  $("elapsed").textContent = show ? duration(state.elapsed) : "–";
+  $("layer").textContent = show && state.layer_total ? `${state.layer ?? 0} / ${state.layer_total}` : "–";
+  $("nozzle").textContent = temp(state.nozzle);
+  $("bed").textContent = temp(state.bed);
+  $("chamber").textContent = temp(state.chamber);
+  $("nozzle-t").textContent = state.nozzle_target ? `target ${Math.round(state.nozzle_target)}°` : "";
+  $("bed-t").textContent = state.bed_target ? `target ${Math.round(state.bed_target)}°` : "";
+  $("fan").textContent = state.fan != null ? `fan ${state.fan}%` : "";
+
+  const can = Boolean(state.control) && state.online;
+  $("controls").hidden = !state.online;
+  $("pause").hidden = !(can && (phase === "printing" || phase === "heating"));
+  $("resume").hidden = !(can && phase === "paused");
+  $("cancel").hidden = !(can && active);
+  $("light").hidden = !can || state.light == null;
+  $("light").setAttribute("aria-pressed", String(Boolean(state.light)));
+  $("light").textContent = state.light ? "Light: on" : "Light: off";
+  if (state.online && !state.control) banner(state.message || "View only: add the CheckCode in Settings to get controls.");
+  else banner(state.online || phase === "unknown" ? "" : state.message || "The printer is not reachable.");
+  $("updated").textContent = state.updated ? `Updated ${clock(new Date(state.updated * 1000))}` : "";
+  updateCamera();
+}
+
+function drawChart() {
+  const canvas = $("chart"), ratio = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w) return;
+  canvas.width = w * ratio; canvas.height = h * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(ratio, ratio); ctx.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
+  ctx.font = "11px system-ui"; ctx.fillStyle = v("--muted"); ctx.strokeStyle = v("--line"); ctx.lineWidth = 1;
+  if (temps.length < 2) { ctx.fillText("Collecting data…", 8, h / 2); return; }
+  const now = Date.now() / 1000, span = 1800;
+  const vals = temps.flatMap((r) => [r[1], r[2], r[3], r[4]]).filter((x) => x != null);
+  const max = Math.max(60, Math.ceil(Math.max(...vals) / 50) * 50);
+  const x = (t) => ((t - (now - span)) / span) * (w - 34) + 30, y = (t) => h - 14 - (t / max) * (h - 22);
+  for (let t = 0; t <= max; t += max / 4) { ctx.beginPath(); ctx.moveTo(30, y(t)); ctx.lineTo(w, y(t)); ctx.stroke(); ctx.fillText(String(Math.round(t)), 2, y(t) + 4); }
+  for (const [i, color, dashed] of [[1, v("--orange"), false], [2, v("--blue"), false], [3, v("--orange"), true], [4, v("--blue"), true]]) {
+    ctx.strokeStyle = color; ctx.lineWidth = dashed ? 1 : 2; ctx.setLineDash(dashed ? [4, 4] : []);
+    ctx.beginPath(); let started = false;
+    for (const r of temps) {
+      if (r[i] == null || (dashed && !r[i])) continue;
+      if (started) ctx.lineTo(x(r[0]), y(r[i])); else { ctx.moveTo(x(r[0]), y(r[i])); started = true; }
+    }
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+function renderHistory(jobs) {
+  const list = $("history");
+  list.replaceChildren();
+  if (!jobs || !jobs.length) { const li = document.createElement("li"); li.className = "muted"; li.textContent = "Nothing yet."; list.append(li); return; }
+  for (const job of jobs) {
+    const li = document.createElement("li");
+    const name = document.createElement("span"); name.className = "name"; name.textContent = prettyFile(job.file);
+    const meta = document.createElement("span"); meta.className = "meta";
+    meta.textContent = new Date(job.started * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) +
+      (job.ended ? ` · ${duration(job.ended - job.started)}` : "");
+    const chip = document.createElement("span"); chip.className = `chip ${job.result}`;
+    chip.textContent = { complete: "Done", cancelled: "Cancelled", error: "Error", running: "Running", unknown: "Unknown" }[job.result] || job.result;
+    li.append(name, meta, chip); list.append(li);
+  }
+}
+
+// ---- camera: one stream, only while the tab is visible and the printer is online -----------------
+let camRetry = null;
+function updateCamera() {
+  const img = $("cam"), msg = $("cam-msg");
+  $("camera-card").hidden = !cameraUrl;
+  const want = Boolean(cameraUrl) && state.online && !document.hidden;
+  if (want && !img.getAttribute("src") && !camRetry) {
+    img.src = cameraUrl + (cameraUrl.includes("?") ? "&" : "?") + "t=" + Date.now();
+    msg.textContent = "Connecting to camera…";
+  } else if (!want && img.getAttribute("src")) {
+    img.removeAttribute("src"); img.hidden = true; msg.hidden = false; msg.textContent = "Camera off";
+  }
+}
+$("cam").onload = () => { $("cam").hidden = false; $("cam-msg").hidden = true; };
+$("cam").onerror = () => {
+  const img = $("cam");
+  img.removeAttribute("src"); img.hidden = true;
+  $("cam-msg").hidden = false; $("cam-msg").textContent = "Camera not available (the printer serves one viewer at a time).";
+  camRetry = setTimeout(() => { camRetry = null; updateCamera(); }, 15000);
+};
+document.addEventListener("visibilitychange", () => { updateCamera(); if (!document.hidden) drawChart(); });
+
+// ---- controls ------------------------------------------------------------------------------------
+function command(button, name, extra) {
+  $("control-error").hidden = true;
+  button.disabled = true;
+  const id = nextId++;
+  pending.set(id, button);
+  send({ type: "command", id, name, ...(extra || {}) });
+  setTimeout(() => { if (pending.delete(id)) button.disabled = false; }, 15000);
+}
+$("pause").onclick = (e) => command(e.currentTarget, "pause");
+$("resume").onclick = (e) => command(e.currentTarget, "resume");
+$("light").onclick = (e) => command(e.currentTarget, "light", { on: !state.light });
+let armTimer = null;
+$("cancel").onclick = (e) => {
+  const b = e.currentTarget;
+  if (!b.classList.contains("armed")) {
+    b.classList.add("armed"); b.textContent = "Click again to cancel the print";
+    armTimer = setTimeout(() => { b.classList.remove("armed"); b.textContent = "Cancel print"; }, 4000);
+    return;
+  }
+  clearTimeout(armTimer); b.classList.remove("armed"); b.textContent = "Cancel print";
+  command(b, "cancel");
+};
+
+// ---- settings ------------------------------------------------------------------------------------
+function fillSettings() {
+  $("s-host").value = settings.host_from_preset ? "" : (settings.settings.host || "");
+  $("s-host").placeholder = settings.preset_host ? `${settings.preset_host} (from the printer preset)` : "e.g. 192.168.1.50";
+  $("s-host-hint").textContent = settings.preset_host ? "Leave empty to follow the selected printer preset." : "No FlashForge printer preset with an IP address is selected.";
+  $("s-code").value = settings.settings.check_code || "";
+  $("s-serial").value = settings.settings.serial || "";
+  $("s-camera").checked = settings.settings.camera !== false;
+  $("s-notify").checked = settings.settings.notifications !== false;
+}
+$("gear").onclick = () => { $("settings").hidden = !$("settings").hidden; $("settings-msg").hidden = true; if (settings.settings) fillSettings(); };
+$("s-close").onclick = () => { $("settings").hidden = true; };
+$("settings-form").onsubmit = (e) => {
+  e.preventDefault();
+  send({ type: "save_settings", id: nextId++, settings: {
+    host: $("s-host").value.trim(), check_code: $("s-code").value.trim(), serial: $("s-serial").value.trim(),
+    camera: $("s-camera").checked, notifications: $("s-notify").checked } });
+};
+
+// ---- messages from the plugin --------------------------------------------------------------------
+window.orca.onMessage((m) => {
+  if (!m || typeof m !== "object") return;
+  switch (m.type) {
+    case "hello":
+      cameraUrl = m.camera_url || "";
+      const img = $("cam"); if (img.getAttribute("src")) { img.removeAttribute("src"); img.hidden = true; }
+      renderHistory(m.history);
+      // fall through
+    case "state":
+      temps = m.temps || temps; render(m.state); drawChart(); break;
+    case "history": renderHistory(m.history); break;
+    case "settings": settings = m; if (!$("settings").hidden) fillSettings(); break;
+    case "setup":
+      cameraUrl = ""; render({ phase: "unknown" });
+      banner("Set the printer's IP address and CheckCode in Settings, or select a FlashForge printer preset with an IP address.");
+      $("settings").hidden = false; if (settings.settings) fillSettings(); break;
+    case "result": {
+      const b = pending.get(m.id);
+      if (b) { pending.delete(m.id); b.disabled = false; if (!m.ok) { $("control-error").textContent = m.message; $("control-error").hidden = false; } }
+      else if (m.message) { $("settings-msg").textContent = m.message; $("settings-msg").className = m.ok ? "ok" : "error"; $("settings-msg").hidden = false; }
+      break;
+    }
+    case "fatal": banner("Plugin error: " + m.message); break;
+  }
+});
+window.addEventListener("resize", drawChart);
+setInterval(drawChart, 15000);
+send({ type: "ready" });
+</script>
+</body>
+</html>
