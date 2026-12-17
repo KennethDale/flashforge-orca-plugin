@@ -19,7 +19,9 @@ login. Sending prints still goes through OrcaSlicer's built-in FlashForge print 
 python plugins/orca/build.py --install
 ```
 
-Then restart OrcaSlicer, open **Plugins** from the main menu, and enable **FlashForge Adventurer 5M**.
+Then restart OrcaSlicer, open **Plugins** from the main menu, and enable **FlashForge Adventurer 5M**
+and its one capability, **Adventurer 5M device page**. The plugin adds no tab of its own. It runs in
+the background and serves the page the Device tab shows. **Run** on the capability shows its status.
 You can also build without `--install` and use **Plugins → Install local plugin** on
 `dist/flashforge-adventurer-5m/flashforge_tab.py`.
 
@@ -44,6 +46,9 @@ FlashForge printers, so add it to your user printer preset's JSON file (with Orc
 "print_host_webui": "http://127.0.0.1:18898/",
 ```
 
+Reopen OrcaSlicer and select that printer preset; its Device tab now shows the page. You can also
+open the address in a browser on the same computer.
+
 ## Set up
 
 1. On the printer, turn on **LAN-only mode** (Settings → Network) and note the **CheckCode**.
@@ -60,7 +65,8 @@ Without the CheckCode the page is a read-only monitor with basic readings.
 
 The page saves its settings to `settings.json` in the plugin's data folder
 (`orca_plugins/plugin_data/<plugin>/`), readable only by you. Those values override the JSON under
-**Plugins → FlashForge Adventurer 5M → Config**, which also holds the less common settings:
+**Plugins → FlashForge Adventurer 5M → Config** (capability *Adventurer 5M device page*), which also
+holds the less common settings:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -80,7 +86,20 @@ The page saves its settings to `settings.json` in the plugin's data folder
 - The printer serves its camera to one viewer at a time. The page only opens the stream while it's
   visible. If the web app or another viewer already has the stream, the page shows "Camera not
   available" and retries.
-- Errors from the plugin go to OrcaSlicer's `log/python_*.log` in its data folder.
+- Errors from the plugin go to OrcaSlicer's `log/python_*.log` in its data folder. Permission
+  prompts and refusals are logged as `[AUDIT ...]` lines in `log/debug_*.log`.
+
+## Troubleshooting
+
+- **The Device tab is blank.** Open **Plugins**, select the plugin, and click **Run** on
+  *Adventurer 5M device page*. If it says the plugin isn't running, enable the plugin and that
+  capability. If the page isn't available yet, OrcaSlicer is probably waiting on a permission
+  prompt: answer **Yes** and the page opens within a few seconds. Also check that the selected
+  printer preset has `print_host_webui` set (see above).
+- **"The printer refused the serial number or CheckCode".** Enter the CheckCode from the printer's
+  screen in the warning bar. If it's right, check that the printer is in LAN-only mode.
+- **"No printer found on the network".** The printer must be on and on the same network. Some
+  networks block broadcasts between Wi-Fi and wired devices; enter the IP address under ⚙ Settings.
 
 ## How it's built
 

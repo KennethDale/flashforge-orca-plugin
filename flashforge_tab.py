@@ -16,14 +16,14 @@ OrcaSlicer's **Device tab** loads a web page from the printer preset's ``print_h
 The plugin serves that page itself on ``http://127.0.0.1:18898``. Its one capability is a script
 whose **Run** (in the Plugins window) reports the plugin's status; loading it starts the service.
 
-The printer client and job tracking are flashforge-monitor's own ``printer``, ``monitor`` and
-``store`` modules. In the installable file (built by ``plugins/orca/build.py``) they are embedded
+The printer client, job tracking and discovery are flashforge-monitor's own ``printer``,
+``monitor``, ``store`` and ``discovery`` modules. In the installable file (built by ``plugins/orca/build.py``) they are embedded
 above this code; in a source checkout they are imported from the package.
 
 Everything (the printer polling, the local web server, settings and history files) runs on one
-background thread with its own asyncio loop. OrcaSlicer's audit hook prompts for network and file
-access made from plugin callbacks, but not for work on a thread the plugin started, so the plugin
-asks only for the one "create a thread" permission. Plugin callbacks hand their work to that thread.
+background thread with its own asyncio loop. OrcaSlicer (2.5.4) audits that thread's network access
+too, and refuses the attempt that raised a permission prompt. So the plugin declares the targets it
+knows of up front (``request_permissions`` at registration) and retries what a prompt refused.
 """
 
 from __future__ import annotations
