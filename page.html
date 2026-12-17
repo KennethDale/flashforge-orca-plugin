@@ -9,6 +9,10 @@
     --line: var(--orca-border, #3a3f45); --accent: var(--orca-accent, #009688);
     --card: color-mix(in srgb, var(--fg) 4%, var(--bg));
     --good: #2fbf71; --warn: #f0a020; --bad: #e5484d; --blue: #4a9eff; --orange: #ff7a2f;
+    color-scheme: dark light;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: var(--orca-bg, #f4f5f7); --fg: var(--orca-fg, #1d232a); --muted: var(--orca-muted, #5d6b79); --line: var(--orca-border, #d5dbe1); }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 var(--orca-font, system-ui, -apple-system, sans-serif); }
@@ -24,7 +28,10 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
   h2 { font-size: .75rem; margin: 0 0 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
   .banner { grid-column: 1 / -1; margin: 0; padding: 9px 14px; border-radius: 8px; border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 14%, var(--bg)); }
-  .banner[hidden] { display: none; }
+  .banner[hidden], #banner-form[hidden] { display: none; }
+  #banner-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+  #banner-form input { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); min-width: 200px; flex: 1 1 200px; }
+  #banner-form button { flex: none; }
 
   .job { display: grid; grid-template-columns: 140px 1fr; gap: 18px; align-items: center; }
   .ring-wrap { position: relative; width: 140px; height: 140px; }
@@ -97,7 +104,15 @@
 </header>
 
 <main>
-  <p id="banner" class="banner" hidden></p>
+  <div id="banner-box" class="banner" hidden>
+    <span id="banner"></span>
+    <form id="banner-form" autocomplete="off" hidden>
+      <label for="b-code">CheckCode</label>
+      <input id="b-code" type="password" placeholder="printer screen: Settings → Network">
+      <button class="primary" type="submit">Save</button>
+      <span id="b-msg" class="muted"></span>
+    </form>
+  </div>
 
   <section id="settings" class="card" style="grid-column: 1 / -1" hidden>
     <h2>Printer connection</h2>
@@ -112,6 +127,8 @@
       <input id="s-serial" type="text" placeholder="read from the printer">
       <label for="s-camera">Camera</label>
       <label><input id="s-camera" type="checkbox"> Show the printer's camera</label>
+      <span>Device tab</span>
+      <span id="s-web" class="muted"></span>
       <label for="s-notify">Notifications</label>
       <label><input id="s-notify" type="checkbox"> Notify in OrcaSlicer when a print ends or pauses</label>
       <span></span>
@@ -193,7 +210,14 @@ const clock = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digi
 const temp = (v) => v == null ? "–" : `${Math.round(v)}°`;
 const prettyFile = (n) => (n || "").replace(/(\.gcode)?\.(gcode|gx|3mf)$/i, "");
 
-function banner(text) { $("banner").hidden = !text; $("banner").textContent = text || ""; }
+let disconnected = false;
+function banner(text, askCode) {
+  $("banner-box").hidden = !text;
+  $("banner").textContent = text || "";
+  const form = $("banner-form"), wasHidden = form.hidden;
+  form.hidden = !askCode;
+  if (askCode && wasHidden) { $("b-code").value = ""; $("b-msg").textContent = ""; }
+}
 
 function render(s) {
   state = s || {};
@@ -226,7 +250,8 @@ function render(s) {
   $("light").hidden = !can || state.light == null;
   $("light").setAttribute("aria-pressed", String(Boolean(state.light)));
   $("light").textContent = state.light ? "Light: on" : "Light: off";
-  if (state.online && !state.control) banner(state.message || "View only: add the CheckCode in Settings to get controls.");
+  if (disconnected) banner("Lost connection to the OrcaSlicer plugin. Retrying…");
+  else if (state.online && !state.control) banner(state.message || "View only: enter the printer's CheckCode to get the controls, file name and time left.", true);
   else banner(state.online || phase === "unknown" ? "" : state.message || "The printer is not reachable.");
   $("updated").textContent = state.updated ? `Updated ${clock(new Date(state.updated * 1000))}` : "";
   updateCamera();
@@ -330,6 +355,7 @@ function fillSettings() {
   $("s-serial").value = settings.settings.serial || "";
   $("s-camera").checked = settings.settings.camera !== false;
   $("s-notify").checked = settings.settings.notifications !== false;
+  $("s-web").textContent = settings.web_error || (settings.web_url ? `Shows this page at ${settings.web_url}` : "");
 }
 $("gear").onclick = () => { $("settings").hidden = !$("settings").hidden; $("settings-msg").hidden = true; if (settings.settings) fillSettings(); };
 $("s-close").onclick = () => { $("settings").hidden = true; };
@@ -340,9 +366,19 @@ $("settings-form").onsubmit = (e) => {
     camera: $("s-camera").checked, notifications: $("s-notify").checked } });
 };
 
+$("banner-form").onsubmit = (e) => {
+  e.preventDefault();
+  const code = $("b-code").value.trim();
+  if (!code) { $("b-msg").textContent = "Enter the code first."; return; }
+  $("b-msg").textContent = "Saving…";
+  send({ type: "save_settings", id: nextId++, settings: { check_code: code } });
+};
+
 // ---- messages from the plugin --------------------------------------------------------------------
 window.orca.onMessage((m) => {
   if (!m || typeof m !== "object") return;
+  if (m.type === "disconnected") { disconnected = true; render(state); return; }
+  disconnected = false;
   switch (m.type) {
     case "hello":
       cameraUrl = m.camera_url || "";
@@ -360,7 +396,7 @@ window.orca.onMessage((m) => {
     case "result": {
       const b = pending.get(m.id);
       if (b) { pending.delete(m.id); b.disabled = false; if (!m.ok) { $("control-error").textContent = m.message; $("control-error").hidden = false; } }
-      else if (m.message) { $("settings-msg").textContent = m.message; $("settings-msg").className = m.ok ? "ok" : "error"; $("settings-msg").hidden = false; }
+      else if (m.message) { $("b-msg").textContent = m.ok ? "" : m.message; $("settings-msg").textContent = m.message; $("settings-msg").className = m.ok ? "ok" : "error"; $("settings-msg").hidden = false; }
       break;
     }
     case "fatal": banner("Plugin error: " + m.message); break;

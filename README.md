@@ -1,7 +1,7 @@
-# OrcaSlicer plugin: Adventurer 5M tab
+# OrcaSlicer plugin: Adventurer 5M device page
 
-Adds an **Adventurer 5M** tab to OrcaSlicer (2.5 or newer), next to Prepare, Preview and Device.
-OrcaSlicer's own Device tab stays blank for FlashForge printers. This tab gives you:
+OrcaSlicer's **Device** tab stays blank for FlashForge printers. This plugin (OrcaSlicer 2.5 or newer)
+fills it in. It also adds its own **Adventurer 5M** tab with the same page. The page gives you:
 
 - progress, time left, finish time, layer, and the file name
 - nozzle, bed and chamber temperatures, with a 30-minute chart
@@ -10,8 +10,8 @@ OrcaSlicer's own Device tab stays blank for FlashForge printers. This tab gives 
 - a notification in OrcaSlicer when a print finishes, is cancelled, fails or pauses
 - a history of prints, kept in the plugin's own folder
 
-The plugin talks to the printer directly on your LAN. It doesn't need the web app, a server or
-a login. Sending prints still goes through OrcaSlicer's built-in FlashForge print host, as before.
+The plugin talks to the printer directly on your LAN. It doesn't need the web app, a server or a
+login. Sending prints still goes through OrcaSlicer's built-in FlashForge print host, as before.
 
 ## Install
 
@@ -19,24 +19,41 @@ a login. Sending prints still goes through OrcaSlicer's built-in FlashForge prin
 python plugins/orca/build.py --install
 ```
 
-Then restart OrcaSlicer. You can also build without `--install` and use **Plugins → Install local
-plugin** on `dist/flashforge-adventurer-5m/flashforge_tab.py`.
+Then restart OrcaSlicer, open **Plugins** from the main menu, and enable **FlashForge Adventurer 5M**.
+You can also build without `--install` and use **Plugins → Install local plugin** on
+`dist/flashforge-adventurer-5m/flashforge_tab.py`.
 
 On first load, OrcaSlicer asks to let the plugin create a thread; answer **Yes**. It also installs
 the one dependency, `httpx`.
 
+### Show it in the Device tab
+
+The Device tab shows the web page named in the printer preset's `print_host_webui` setting. The
+plugin serves its page at `http://127.0.0.1:18898/`. OrcaSlicer has no field for this setting on
+FlashForge printers, so add it to your user printer preset's JSON file (with OrcaSlicer closed):
+
+```
+~/Library/Application Support/OrcaSlicer/user/<id>/machine/<your printer preset>.json    (macOS)
+%APPDATA%\OrcaSlicer\user\<id>\machine\<your printer preset>.json                        (Windows)
+```
+
+```json
+"print_host_webui": "http://127.0.0.1:18898/",
+```
+
 ## Set up
 
 1. On the printer, turn on **LAN-only mode** (Settings → Network) and note the **CheckCode**.
-2. Open the **Adventurer 5M** tab and click **⚙ Settings**.
-3. Enter the CheckCode.
-4. Leave the IP address empty to use the one in the selected FlashForge printer preset
-   (Printer settings → Connection), or enter it here.
+2. Open the Device tab, or the Adventurer 5M tab. Until the code is set, the warning bar at the top
+   has a **CheckCode** box: type it in and click **Save**.
+3. The IP address comes from the selected FlashForge printer preset (Printer settings →
+   Connection). To use another, enter it under **⚙ Settings**.
 
-Without the CheckCode the tab is a read-only monitor with basic readings.
+Without the CheckCode the page is a read-only monitor with basic readings.
 
-The settings are stored in OrcaSlicer's plugin configuration. You can also edit them as JSON under
-**Plugins → FlashForge Adventurer 5M → Config**.
+The page saves its settings to `settings.json` in the plugin's data folder
+(`orca_plugins/plugin_data/<plugin>/`), readable only by you. Those values override the JSON under
+**Plugins → FlashForge Adventurer 5M → Config**, which also holds the less common settings:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -47,24 +64,33 @@ The settings are stored in OrcaSlicer's plugin configuration. You can also edit 
 | `notifications` | `true` | OrcaSlicer notifications when a print ends or pauses |
 | `poll_active` / `poll_idle` | `2` / `5` | Seconds between polls |
 | `tcp_port`, `api_port`, `camera_port` | `8899`, `8898`, `8080` | Only if you changed them |
+| `web_port` | `18898` | Port of the local page for the Device tab |
 
 ## Notes
 
-- The printer serves its camera to one viewer at a time. The tab only opens the stream while it's
-  visible. If the web app or another viewer already has the stream, the tab shows "Camera not
+- The local page listens on 127.0.0.1 only. It refuses requests whose `Host` isn't localhost, and
+  messages without its own header. This blocks DNS rebinding and cross-site posts from web pages.
+- The printer serves its camera to one viewer at a time. The page only opens the stream while it's
+  visible. If the web app or another viewer already has the stream, the page shows "Camera not
   available" and retries.
 - Errors from the plugin go to OrcaSlicer's `log/python_*.log` in its data folder.
 
 ## How it's built
 
-`flashforge_tab.py` is the plugin, and `page.html` is the tab. It reuses the web app's
+`flashforge_tab.py` is the plugin, and `page.html` is the page. It reuses the web app's
 `printer.py`, `monitor.py` and `store.py` unchanged. OrcaSlicer loads a single `.py` file, so
 `build.py` embeds those modules and the page into one file and registers them as the
 `flashforge_monitor` package at import time.
 
-All printer traffic runs on one background thread with its own asyncio loop. OrcaSlicer prompts for
-network access made from plugin callbacks, but not for work on a thread the plugin started. So the
-plugin asks only for thread permission, and buttons are forwarded to that thread.
+One background thread with its own asyncio loop does all the work: polling the printer, serving the
+local page, and reading and writing the settings and history. OrcaSlicer prompts for network and
+file access made from plugin callbacks, but not for work on a thread the plugin started. So the
+plugin asks only for thread permission, and its callbacks hand work to that thread.
 
-Tests: `tests/test_orca_plugin.py` runs the plugin against a fake `orca` module and the simulator,
-including the built single file.
+The page uses the same messages in both places. In the plugin tab they go through OrcaSlicer's
+`window.orca` bridge. In the Device tab, the served page gets a small replacement bridge that uses
+`fetch` and an `EventSource` stream.
+
+Tests: `tests/test_orca_plugin.py` runs the plugin against a fake `orca` module and the simulator.
+It covers the Orca tab, the local page over HTTP (including the localhost checks) and the built
+single file.

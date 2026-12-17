@@ -13,6 +13,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import httpx
 import pytest
 
 import fake_orca  # tests/ is on sys.path under pytest
@@ -66,6 +67,7 @@ def sim_config(sim: SimPrinter, **extra: Any) -> str:
             "camera_port": sim.camera_port,
             "poll_active": 0.05,
             "poll_idle": 0.05,
+            "web_port": 0,
             **extra,
         }
     )
@@ -85,11 +87,14 @@ def test_registers_tab_with_thread_permission(plugin: ModuleType) -> None:
     tab = plugin.FlashForgeTab()
     assert tab.get_name() == "Adventurer 5M"
     assert "window.orca.postMessage" in tab.get_ui()
+    assert "EventSource" not in tab.get_ui()  # the browser bridge is only for the Device tab
+    assert "EventSource" in plugin.browser_page()
 
 
 def test_merge_settings_drops_unknown_and_bad_values(plugin: ModuleType) -> None:
-    out = plugin.merge_settings('{"host": " 10.0.0.5 ", "poll_idle": "x", "camera": 0, "evil": 1}')
+    out = plugin.merge_settings('{"host": " 10.0.0.5 ", "poll_idle": "x", "camera": 0, "evil": 1}', {"serial": "S1"})
     assert out["host"] == "10.0.0.5"
+    assert out["serial"] == "S1"
     assert out["poll_idle"] == plugin.DEFAULTS["poll_idle"]
     assert out["camera"] is False
     assert "evil" not in out
@@ -97,11 +102,15 @@ def test_merge_settings_drops_unknown_and_bad_values(plugin: ModuleType) -> None
 
 
 def test_asks_for_setup_without_a_printer(plugin: ModuleType) -> None:
-    tab = make_tab(plugin, "{}")
-    tab.on_message({"type": "ready"})
-    tab.wait_for(lambda m: m["type"] == "setup")
-    settings = tab.wait_for(lambda m: m["type"] == "settings")
-    assert settings["preset_host"] == ""
+    tab = make_tab(plugin, '{"web_port": 0}')
+    try:
+        tab.on_message({"type": "ready"})
+        tab.wait_for(lambda m: m["type"] == "setup")
+        settings = tab.wait_for(lambda m: m["type"] == "settings")
+        assert settings["preset_host"] == ""
+        assert settings["web_url"].startswith("http://127.0.0.1:")
+    finally:
+        tab.on_unload()
 
 
 def test_follows_preset_host_and_controls_the_printer(plugin: ModuleType, sim: SimPrinter, tmp_path: Path) -> None:
@@ -139,17 +148,59 @@ def test_follows_preset_host_and_controls_the_printer(plugin: ModuleType, sim: S
     assert (tmp_path / "history.sqlite3").exists()
 
 
-def test_saving_settings_reconnects(plugin: ModuleType, sim: SimPrinter) -> None:
-    tab = make_tab(plugin, sim_config(sim, check_code=""))
+def test_check_code_saved_from_the_page(plugin: ModuleType, sim: SimPrinter, tmp_path: Path) -> None:
+    fake_orca.storage_dir[0] = str(tmp_path)
+    tab = make_tab(plugin, sim_config(sim, host="127.0.0.1", check_code="wrong"))
     try:
         tab.on_message({"type": "ready"})
-        tab.wait_for(lambda m: m["type"] == "setup")  # no host yet
-        tab.on_message({"type": "save_settings", "id": 3, "settings": {"host": "127.0.0.1", "check_code": CHECK_CODE}})
+        tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("online") and "refused" in m["state"]["message"])
+        tab.on_message({"type": "save_settings", "id": 3, "settings": {"check_code": CHECK_CODE}})
         assert tab.wait_for(lambda m: m["type"] == "result" and m["id"] == 3)["ok"] is True
-        assert json.loads(tab.get_config())["host"] == "127.0.0.1"
-        tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("online") and m["state"].get("control"))
+        tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("control"))
     finally:
         tab.on_unload()
+    saved = tmp_path / "settings.json"
+    assert json.loads(saved.read_text()) == {"check_code": CHECK_CODE}
+    assert saved.stat().st_mode & 0o077 == 0
+    # A restart picks the saved code up again.
+    service = plugin.Service(sim_config(sim, host="127.0.0.1", check_code="wrong"), tmp_path)
+    assert service.settings["check_code"] == CHECK_CODE
+
+
+def test_device_tab_page_over_http(plugin: ModuleType, sim: SimPrinter) -> None:
+    service = plugin.Service(sim_config(sim, host="127.0.0.1"))
+    service.start()
+    base = f"http://127.0.0.1:{service.web_port}"
+    try:
+        with httpx.Client(base_url=base, timeout=10) as client:
+            page = client.get("/")
+            assert page.status_code == 200 and "EventSource" in page.text
+
+            # Requests that don't come from this computer's own pages are refused.
+            assert client.get("/", headers={"Host": "evil.example"}).status_code == 403
+            msg = {"type": "command", "id": 1, "name": "light", "on": False}
+            assert client.post("/message?client=a", json=msg).status_code == 403  # no X-FFM header
+            assert client.post("/message?client=a", content="x", headers={"X-FFM": "1"}).status_code == 403
+
+            with client.stream("GET", "/events?client=abc") as events:
+                lines = events.iter_lines()
+
+                def next_message(kind: str) -> dict[str, Any]:
+                    for line in lines:
+                        if line.startswith("data: "):
+                            data = json.loads(line[6:])
+                            if data["type"] == kind:
+                                return data
+                    raise AssertionError("stream ended")
+
+                assert next_message("settings")["web_url"] == base + "/"
+                assert next_message("hello")["camera_url"]
+                response = client.post("/message?client=abc", json=msg, headers={"X-FFM": "1"})
+                assert response.status_code == 204
+                assert next_message("result") == {"type": "result", "id": 1, "ok": True, "message": ""}
+        assert sim.light is False
+    finally:
+        service.stop()
 
 
 def test_built_plugin_runs_with_embedded_modules(tmp_path: Path) -> None:

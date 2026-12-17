@@ -4,21 +4,28 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "FlashForge Adventurer 5M"
-# description = "Adds an Adventurer 5M tab: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-monitor."
+# description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-monitor."
 # author = "Kenneth Dale"
-# version = "0.1.0"
+# version = "0.2.0"
 # ///
 # pyright: reportAttributeAccessIssue=false
 # (the ``orca`` module only exists inside OrcaSlicer, so its attributes are unknown to the checker)
-"""OrcaSlicer plugin: a device tab for the FlashForge Adventurer 5M.
+"""OrcaSlicer plugin: a device page for the FlashForge Adventurer 5M.
+
+The page is shown two ways:
+
+* in OrcaSlicer's **Device tab**, which loads a web page from the printer preset's
+  ``print_host_webui`` URL. The plugin serves the page itself on ``http://127.0.0.1:18898``;
+* in the plugin's own **Adventurer 5M** tab (a Pages capability).
 
 The printer client and job tracking are flashforge-monitor's own ``printer``, ``monitor`` and
 ``store`` modules. In the installable file (built by ``plugins/orca/build.py``) they are embedded
 above this code; in a source checkout they are imported from the package.
 
-All printer traffic runs on one background thread with its own asyncio loop. OrcaSlicer's audit
-hook prompts for network access made from plugin callbacks, but not for work done on a thread the
-plugin started, so the plugin only needs the one "create a thread" permission.
+Everything (the printer polling, the local web server, settings and history files) runs on one
+background thread with its own asyncio loop. OrcaSlicer's audit hook prompts for network and file
+access made from plugin callbacks, but not for work on a thread the plugin started, so the plugin
+asks only for the one "create a thread" permission. Plugin callbacks hand their work to that thread.
 """
 
 from __future__ import annotations
@@ -26,11 +33,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import orca  # pyright: ignore[reportMissingImports]  # provided by OrcaSlicer
 
@@ -38,6 +46,7 @@ from flashforge_monitor.monitor import Monitor
 from flashforge_monitor.printer import Printer, PrinterError, PrinterRejected
 from flashforge_monitor.store import Store
 
+WEB_PORT = 18898
 DEFAULTS: dict[str, Any] = {
     "host": "",  # empty: use the IP address of the selected FlashForge printer preset
     "check_code": "",
@@ -50,13 +59,44 @@ DEFAULTS: dict[str, Any] = {
     "tcp_port": 8899,
     "api_port": 8898,
     "camera_port": 8080,
+    "web_port": WEB_PORT,  # local page for the Device tab; 0 picks a free port (tests)
 }
+# Settings the page can change. They are saved in the plugin's folder and override Plugins → Config.
+EDITABLE = ("host", "check_code", "serial", "camera", "notifications")
 NOTIFY = {
     "finished": "Print finished",
     "cancelled": "Print cancelled",
     "error": "Print failed",
     "paused": "Print paused",
 }
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+MAX_BODY = 64 * 1024
+
+Reply = Callable[[dict[str, Any]], None]
+
+# Served to a browser (the Device tab) instead of OrcaSlicer's injected window.orca bridge.
+BROWSER_BRIDGE = """<script>
+(function () {
+  if (window.orca) return;
+  const client = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const handlers = [];
+  window.orca = {
+    postMessage(message) {
+      if (message && message.type === "ready") return;  // the event stream sends everything on connect
+      fetch("/message?client=" + client, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-FFM": "1" }, body: JSON.stringify(message),
+      }).catch(() => handlers.forEach((h) => h({ type: "disconnected" })));
+    },
+    onMessage(handler) { handlers.push(handler); },
+  };
+  window.addEventListener("DOMContentLoaded", () => {
+    const events = new EventSource("/events?client=" + client);
+    events.onmessage = (event) => { const data = JSON.parse(event.data); handlers.forEach((h) => h(data)); };
+    events.onerror = () => handlers.forEach((h) => h({ type: "disconnected" }));
+  });
+})();
+</script>
+"""
 
 
 def _page() -> str:
@@ -66,68 +106,115 @@ def _page() -> str:
     return (Path(__file__).with_name("page.html")).read_text(encoding="utf-8")
 
 
-def merge_settings(stored: str | dict[str, Any] | None) -> dict[str, Any]:
-    """Defaults overlaid with the saved configuration; unknown keys and bad types are dropped."""
-    values: Any = stored
-    if isinstance(stored, str):
-        try:
-            values = json.loads(stored or "{}")
-        except ValueError:
-            values = {}
-    if not isinstance(values, dict):
-        values = {}
+def browser_page() -> str:
+    return _page().replace("</head>", BROWSER_BRIDGE + "</head>", 1)
+
+
+def merge_settings(*layers: str | dict[str, Any] | None) -> dict[str, Any]:
+    """Defaults overlaid with each layer in turn; unknown keys and bad types are dropped."""
     out = dict(DEFAULTS)
-    for key, value in values.items():
-        if key not in DEFAULTS:
+    for layer in layers:
+        values: Any = layer
+        if isinstance(layer, str):
+            try:
+                values = json.loads(layer or "{}")
+            except ValueError:
+                values = {}
+        if not isinstance(values, dict):
             continue
-        default = DEFAULTS[key]
-        if isinstance(default, bool):
-            out[key] = bool(value)
-        elif isinstance(default, (int, float)):
-            with contextlib.suppress(TypeError, ValueError):
-                out[key] = type(default)(value)
-        elif isinstance(value, str):
-            out[key] = value.strip()
+        for key, value in values.items():
+            if key not in DEFAULTS:
+                continue
+            default = DEFAULTS[key]
+            if isinstance(default, bool):
+                out[key] = bool(value)
+            elif isinstance(default, (int, float)):
+                with contextlib.suppress(TypeError, ValueError):
+                    out[key] = type(default)(value)
+            elif isinstance(value, str):
+                out[key] = value.strip()
     return out
 
 
-class Worker:
-    """Runs flashforge-monitor's Monitor on a background thread and forwards its updates.
+def clean_host(value: str) -> str:
+    host = value.strip().removeprefix("http://").removeprefix("https://").split("/")[0]
+    return host.split(":")[0] if host.count(":") == 1 else host
 
-    ``post`` and ``notify`` are called from the worker thread.
+
+class Service:
+    """The plugin's background thread: printer monitor, local web server, settings and routing.
+
+    Public methods are safe to call from any thread. Replies and broadcasts are delivered from the
+    service thread.
     """
 
     def __init__(
         self,
-        settings: dict[str, Any],
-        post: Callable[[dict[str, Any]], None],
-        notify: Callable[[str, str], None] | None = None,
+        base_config: str | dict[str, Any] | None = None,
         data_dir: Path | None = None,
+        notify: Callable[[str, str], None] | None = None,
+        preset_host: str = "",
     ) -> None:
-        self.settings = settings
-        self.post = post
-        self.notify = notify
+        self.base_config = base_config
         self.data_dir = data_dir
+        self.notify = notify
+        self.preset_host = preset_host
+        self.stored = self._read_stored()
+        self.orca_post: Reply | None = None  # the Adventurer 5M tab, once its page has loaded
+        self.web_port = 0
+        self.web_error = ""
         self.monitor: Monitor | None = None
-        self.store: Store | None = None
         self.printer: Printer | None = None
+        self.store: Store | None = None
+        self._clients: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self._forwarder: asyncio.Task[None] | None = None
+        self._server: asyncio.Server | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
-        self._stop_event = asyncio.Event()
-        self._stopping = False
+        self._stop: asyncio.Event | None = None
+
+    # --- settings -----------------------------------------------------------------------------
+    @property
+    def settings(self) -> dict[str, Any]:
+        out = merge_settings(self.base_config, self.stored)
+        out["host_from_preset"] = not out["host"] and bool(self.preset_host)
+        if not out["host"]:
+            out["host"] = self.preset_host
+        return out
+
+    def _settings_file(self) -> Path | None:
+        return self.data_dir / "settings.json" if self.data_dir else None
+
+    def _read_stored(self) -> dict[str, Any]:
+        path = self._settings_file()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8")) if path and path.exists() else {}
+        except (OSError, ValueError):
+            data = {}
+        return {k: v for k, v in data.items() if k in EDITABLE} if isinstance(data, dict) else {}
+
+    def _write_stored(self) -> None:
+        path = self._settings_file()
+        if not path:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it holds the CheckCode
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(self.stored, handle, indent=2)
+        os.replace(tmp, path)
 
     # --- thread lifecycle ---------------------------------------------------------------------
     def start(self) -> None:
         self._thread = threading.Thread(target=self._thread_main, name="ffm-orca", daemon=True)
         self._thread.start()
-        self._ready.wait(5)
+        self._ready.wait(10)
 
     def stop(self, timeout: float = 5.0) -> None:
-        self._stopping = True
-        loop = self._loop
-        if loop and loop.is_running():
-            loop.call_soon_threadsafe(self._stop_event.set)
+        loop, stop = self._loop, self._stop
+        if loop and stop and loop.is_running():
+            loop.call_soon_threadsafe(stop.set)
         if self._thread:
             self._thread.join(timeout)
 
@@ -136,16 +223,69 @@ class Worker:
         self._loop = loop
         try:
             loop.run_until_complete(self._main())
-        except Exception as error:  # never let the thread die silently
-            self.post({"type": "fatal", "message": f"{type(error).__name__}: {error}"})
-            raise
         finally:
             with contextlib.suppress(Exception):
                 loop.run_until_complete(loop.shutdown_asyncgens())
             loop.close()
 
     async def _main(self) -> None:
+        self._stop = asyncio.Event()
+        self.store = self._open_store()
+        await self._start_web()
+        await self._restart_monitor()
+        self._ready.set()
+        try:
+            await self._stop.wait()
+        finally:
+            await self._stop_monitor()
+            for queue in self._clients.values():
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait({"type": "_close"})
+            if self._server:
+                self._server.close()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(self._server.wait_closed(), 2)
+            self.store.close()
+
+    def _open_store(self) -> Store:
+        if self.data_dir is not None:
+            # An unwritable folder falls back to keeping history in memory.
+            with contextlib.suppress(Exception):
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                return Store(self.data_dir / "history.sqlite3")
+        return Store(":memory:")
+
+    def _call(self, func: Callable[[], Any]) -> None:
+        """Run ``func`` (a plain function or a coroutine function) on the service loop."""
+        loop = self._loop
+        if not loop or loop.is_closed():
+            return
+
+        def run() -> None:
+            result = func()
+            if asyncio.iscoroutine(result):
+                asyncio.ensure_future(result)
+
+        with contextlib.suppress(RuntimeError):  # loop closed in between
+            loop.call_soon_threadsafe(run)
+
+    # --- monitor ------------------------------------------------------------------------------
+    async def _stop_monitor(self) -> None:
+        if self._forwarder:
+            self._forwarder.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._forwarder
+            self._forwarder = None
+        if self.monitor:
+            await self.monitor.stop()
+        self.monitor = self.printer = None
+
+    async def _restart_monitor(self) -> None:
+        await self._stop_monitor()
         s = self.settings
+        if not s["host"]:
+            return
+        assert self.store is not None
         self.printer = Printer(
             host=s["host"],
             serial=s["serial"],
@@ -154,7 +294,6 @@ class Worker:
             api_port=int(s["api_port"]),
             camera_port=int(s["camera_port"]),
         )
-        self.store = self._open_store()
         self.monitor = Monitor(
             self.printer,
             self.store,
@@ -165,28 +304,31 @@ class Worker:
             on_event=self._on_event,
         )
         queue = self.monitor.subscribe()
+        queue.get_nowait()  # the initial "Connecting…" snapshot; hello messages carry it
         self.monitor.start()
-        self._ready.set()
-        stop = asyncio.create_task(self._stop_event.wait())
-        try:
-            while not self._stop_event.is_set():
-                get = asyncio.create_task(queue.get())
-                done, _ = await asyncio.wait({get, stop}, return_when=asyncio.FIRST_COMPLETED)
-                if get not in done:
-                    get.cancel()
-                    break
-                self.post(self.state_message(get.result()))
-        finally:
-            stop.cancel()
-            await self.monitor.stop()
-            self.store.close()
+        self._forwarder = asyncio.create_task(self._forward(queue))
 
-    def _open_store(self) -> Store:
-        if self.data_dir is not None:
-            # An unwritable folder falls back to keeping history in memory.
+    async def _forward(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        while True:
+            self.broadcast(self.state_message(await queue.get()))
+
+    async def _on_event(self, kind: str, state: dict[str, Any], job: dict[str, Any] | None) -> None:
+        self.broadcast({"type": "history", "history": self.history()})
+        if kind in NOTIFY and self.notify and self.settings.get("notifications", True):
+            file = (job or {}).get("file") or state.get("file") or ""
             with contextlib.suppress(Exception):
-                return Store(self.data_dir / "history.sqlite3")
-        return Store(":memory:")
+                self.notify(kind, f"{NOTIFY[kind]}: {file}" if file else NOTIFY[kind])
+
+    def set_preset_host(self, host: str) -> None:
+        async def apply() -> None:
+            if host == self.preset_host:
+                return
+            self.preset_host = host
+            if not merge_settings(self.base_config, self.stored)["host"]:
+                await self._restart_monitor()
+                self._broadcast_intro()
+
+        self._call(apply)
 
     # --- messages -----------------------------------------------------------------------------
     def state_message(self, state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -198,11 +340,24 @@ class Worker:
         }
 
     def hello_message(self) -> dict[str, Any]:
+        if not self.monitor or not self.printer:
+            return {"type": "setup"}
         msg = self.state_message()
         msg["type"] = "hello"
         msg["history"] = self.history()
-        msg["camera_url"] = self.printer.default_camera_url if self.printer and self.settings["camera"] else ""
+        msg["camera_url"] = self.printer.default_camera_url if self.settings["camera"] else ""
         return msg
+
+    def settings_message(self) -> dict[str, Any]:
+        s = self.settings
+        return {
+            "type": "settings",
+            "settings": {k: ("" if k == "host" and s["host_from_preset"] else s[k]) for k in EDITABLE},
+            "host_from_preset": s["host_from_preset"],
+            "preset_host": self.preset_host,
+            "web_url": f"http://127.0.0.1:{self.web_port}/" if self.web_port else "",
+            "web_error": self.web_error,
+        }
 
     def history(self) -> list[dict[str, Any]]:
         if not self.store:
@@ -211,31 +366,173 @@ class Worker:
             return self.store.history(15)
         return []
 
-    async def _on_event(self, kind: str, state: dict[str, Any], job: dict[str, Any] | None) -> None:
-        self.post({"type": "history", "history": self.history()})
-        if kind in NOTIFY and self.notify and self.settings.get("notifications", True):
-            file = (job or {}).get("file") or state.get("file") or ""
-            self.notify(kind, f"{NOTIFY[kind]}: {file}" if file else NOTIFY[kind])
+    def broadcast(self, msg: dict[str, Any]) -> None:
+        if self.orca_post:
+            with contextlib.suppress(Exception):
+                self.orca_post(msg)
+        for queue in list(self._clients.values()):
+            _offer(queue, msg)
 
-    # --- commands -----------------------------------------------------------------------------
-    def command(self, name: str, on: bool | None = None, request_id: Any = None) -> Future[None] | None:
-        """Run a printer command on the worker loop; the outcome is posted as a ``result`` message."""
-        loop, monitor = self._loop, self.monitor
-        if not loop or not monitor or self._stopping:
-            self.post({"type": "result", "id": request_id, "ok": False, "message": "Not connected yet."})
-            return None
-        future = asyncio.run_coroutine_threadsafe(monitor.command(name, on=on), loop)
+    def _broadcast_intro(self) -> None:
+        self.broadcast(self.settings_message())
+        self.broadcast(self.hello_message())
 
-        def done(f: Future[None]) -> None:
-            error = f.exception()
-            if error is None:
-                self.post({"type": "result", "id": request_id, "ok": True, "message": ""})
-            else:
-                text = str(error) if isinstance(error, (PrinterError, PrinterRejected, ValueError)) else repr(error)
-                self.post({"type": "result", "id": request_id, "ok": False, "message": text})
+    def submit(self, msg: dict[str, Any], reply: Reply) -> None:
+        """Handle a message from a page (any thread)."""
+        self._call(lambda: self.handle(msg, reply))
 
-        future.add_done_callback(done)
-        return future
+    async def handle(self, msg: dict[str, Any], reply: Reply) -> None:
+        kind = msg.get("type")
+        if kind == "ready":
+            reply(self.settings_message())
+            reply(self.hello_message())
+        elif kind == "command":
+            reply(await self._command(msg))
+        elif kind == "save_settings":
+            incoming = msg.get("settings")
+            if not isinstance(incoming, dict):
+                reply({"type": "result", "id": msg.get("id"), "ok": False, "message": "Nothing to save."})
+                return
+            for key in EDITABLE:
+                if key in incoming:
+                    self.stored[key] = merge_settings({key: incoming[key]})[key]
+            try:
+                self._write_stored()
+            except OSError as error:
+                reply({"type": "result", "id": msg.get("id"), "ok": False, "message": f"Could not save: {error}"})
+                return
+            await self._restart_monitor()
+            self._broadcast_intro()
+            reply({"type": "result", "id": msg.get("id"), "ok": True, "message": "Saved."})
+
+    async def _command(self, msg: dict[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = {"type": "result", "id": msg.get("id"), "ok": False, "message": ""}
+        if not self.monitor:
+            result["message"] = "Not connected to a printer."
+            return result
+        on = msg.get("on")
+        try:
+            await self.monitor.command(str(msg.get("name", "")), on=bool(on) if on is not None else None)
+        except (PrinterError, PrinterRejected) as error:
+            result["message"] = str(error)
+        except ValueError:
+            result["message"] = "Unknown command."
+        else:
+            result["ok"] = True
+        return result
+
+    # --- local web server (the Device tab) ----------------------------------------------------
+    async def _start_web(self) -> None:
+        port = int(self.settings["web_port"])
+        try:
+            self._server = await asyncio.start_server(self._http, "127.0.0.1", port)
+        except OSError as error:
+            self.web_error = f"Could not open the Device tab page on port {port}: {error.strerror or error}"
+            return
+        self.web_port = self._server.sockets[0].getsockname()[1]
+
+    async def _http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await self._serve(reader, writer)
+        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                writer.close()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        request_line, *header_lines = head.decode("latin-1").split("\r\n")
+        method, target, _ = request_line.split(" ", 2)
+        headers = {}
+        for line in header_lines:
+            name, sep, value = line.partition(":")
+            if sep:
+                headers[name.strip().lower()] = value.strip()
+        url = urlsplit(target)
+        client = (parse_qs(url.query).get("client") or [""])[0][:64]
+
+        # Only this computer's own pages may talk to the plugin: a web page elsewhere could
+        # otherwise reach localhost (DNS rebinding, cross-site POSTs) and cancel a print.
+        host = headers.get("host", "")
+        host_name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        if host_name not in LOCAL_HOSTS:
+            await _respond(writer, 403, "text/plain", b"Forbidden")
+            return
+
+        if method == "GET" and url.path == "/":
+            await _respond(writer, 200, "text/html; charset=utf-8", browser_page().encode())
+        elif method == "GET" and url.path == "/healthz":
+            await _respond(writer, 200, "text/plain", b"ok")
+        elif method == "GET" and url.path == "/events" and client:
+            await self._events(writer, client)
+        elif method == "POST" and url.path == "/message":
+            # A custom header can't be sent cross-site without a CORS preflight, which we never allow.
+            if headers.get("x-ffm") != "1" or not headers.get("content-type", "").startswith("application/json"):
+                await _respond(writer, 403, "text/plain", b"Forbidden")
+                return
+            length = int(headers.get("content-length") or 0)
+            if length > MAX_BODY:
+                await _respond(writer, 413, "text/plain", b"Too large")
+                return
+            try:
+                msg = json.loads(await asyncio.wait_for(reader.readexactly(length), 10) or b"null")
+            except ValueError:
+                msg = None
+            if not isinstance(msg, dict) or msg.get("type") == "ready":
+                await _respond(writer, 400, "text/plain", b"Bad message")
+                return
+            queue = self._clients.get(client)
+            await _respond(writer, 204, "text/plain", b"")
+            await self.handle(msg, (lambda m: _offer(queue, m)) if queue else (lambda m: None))
+        else:
+            await _respond(writer, 404, "text/plain", b"Not found")
+
+    async def _events(self, writer: asyncio.StreamWriter, client: str) -> None:
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
+            b"Connection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n"
+        )
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+        old = self._clients.get(client)
+        if old:
+            _offer(old, {"type": "_close"})
+        self._clients[client] = queue
+        try:
+            await self.handle({"type": "ready"}, lambda m: _offer(queue, m))
+            while True:
+                try:
+                    msg = await asyncio.wait_for(queue.get(), 15)
+                except TimeoutError:
+                    writer.write(b": ping\n\n")
+                else:
+                    if msg.get("type") == "_close":
+                        return
+                    writer.write(b"data: " + json.dumps(msg).encode() + b"\n\n")
+                await writer.drain()
+        finally:
+            if self._clients.get(client) is queue:
+                del self._clients[client]
+
+
+def _offer(queue: asyncio.Queue[dict[str, Any]] | None, msg: dict[str, Any]) -> None:
+    if queue is None:
+        return
+    if queue.full():
+        with contextlib.suppress(asyncio.QueueEmpty):
+            queue.get_nowait()
+    with contextlib.suppress(asyncio.QueueFull):
+        queue.put_nowait(msg)
+
+
+async def _respond(writer: asyncio.StreamWriter, status: int, content_type: str, body: bytes) -> None:
+    reason = {200: "OK", 204: "No Content", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 413: "Too Large"}
+    writer.write(
+        f"HTTP/1.1 {status} {reason.get(status, 'Error')}\r\nContent-Type: {content_type}\r\n"
+        f"Content-Length: {len(body)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".encode()
+        + body
+    )
+    await writer.drain()
 
 
 def preset_printer_host() -> str:
@@ -244,15 +541,13 @@ def preset_printer_host() -> str:
         preset = orca.host.preset_bundle().printers.selected_preset()
         if str(preset.config_value("host_type") or "").lower() != "flashforge":
             return ""
-        host = str(preset.config_value("print_host") or "").strip()
+        return clean_host(str(preset.config_value("print_host") or ""))
     except Exception:
         return ""
-    host = host.removeprefix("http://").removeprefix("https://").split("/")[0]
-    return host.split(":")[0] if host.count(":") == 1 else host
 
 
 class FlashForgeTab(orca.pages.PagesPluginCapabilityBase):
-    # pybind11 bases need their own __init__ to run, so no __init__ here: state is created lazily.
+    # pybind11 bases need their own __init__ to run, so no __init__ here: state is set in on_load.
     def get_name(self) -> str:
         return "Adventurer 5M"
 
@@ -262,121 +557,40 @@ class FlashForgeTab(orca.pages.PagesPluginCapabilityBase):
     def get_default_config(self) -> dict[str, Any]:
         return dict(DEFAULTS)
 
-    # --- lifecycle ----------------------------------------------------------------------------
     def on_load(self) -> None:
-        self._worker: Worker | None = None
-        self._lock = threading.Lock()
-        self._page_ready = False
-        with contextlib.suppress(Exception):
-            self._ensure_worker()
+        try:
+            data_dir: Path | None = Path(orca.host.plugin.storage())
+        except Exception:
+            data_dir = None
+        self._service = Service(self.get_config(), data_dir, self._notify, preset_printer_host())
+        self._service.start()
 
     def on_unload(self) -> None:
-        self._stop_worker()
-
-    def _settings(self) -> dict[str, Any]:
-        settings = merge_settings(self.get_config())
-        if not settings["host"]:
-            settings["host"] = preset_printer_host()
-            settings["host_from_preset"] = bool(settings["host"])
-        return settings
-
-    def _data_dir(self) -> Path | None:
-        try:
-            return Path(orca.host.plugin.storage())
-        except Exception:
-            return None
-
-    def _ensure_worker(self) -> Worker | None:
-        with self._lock:
-            if getattr(self, "_worker", None) is not None:
-                return self._worker
-            settings = self._settings()
-            if not settings["host"]:
-                return None
-            worker = Worker(settings, self._post, self._notify, self._data_dir())
-            worker.start()
-            self._worker = worker
-            return worker
-
-    def _stop_worker(self) -> None:
-        with self._lock:
-            worker, self._worker = getattr(self, "_worker", None), None
-        if worker:
-            worker.stop()
-
-    # --- page messaging -----------------------------------------------------------------------
-    def _post(self, data: dict[str, Any]) -> None:
-        if not getattr(self, "_page_ready", False):
-            return  # the page asks for everything when it loads
-        with contextlib.suppress(Exception):
-            self.post_message(data)
+        service = getattr(self, "_service", None)
+        if service:
+            service.orca_post = None
+            service.stop()
 
     def _notify(self, kind: str, text: str) -> None:
-        with contextlib.suppress(Exception):
-            levels = orca.host.ui.NotificationLevel
-            level = levels.ErrorNotificationLevel if kind == "error" else levels.RegularNotificationLevel
-            orca.host.ui.push_notification(level, f"Adventurer 5M: {text}")
-
-    def _settings_message(self) -> dict[str, Any]:
-        settings = self._settings()
-        return {
-            "type": "settings",
-            "settings": {k: settings[k] for k in ("host", "check_code", "serial", "camera", "notifications")},
-            "host_from_preset": settings.get("host_from_preset", False),
-            "preset_host": preset_printer_host(),
-        }
+        levels = orca.host.ui.NotificationLevel
+        level = levels.ErrorNotificationLevel if kind == "error" else levels.RegularNotificationLevel
+        orca.host.ui.push_notification(level, f"Adventurer 5M: {text}")
 
     def on_message(self, data: Any) -> None:
-        if not isinstance(data, dict):
+        service: Service | None = getattr(self, "_service", None)
+        if not service or not isinstance(data, dict):
             return
-        kind = data.get("type")
-        if kind == "ready":
-            self._page_ready = True
-            worker = self._ensure_worker()
-            self.post_message(self._settings_message())
-            if worker:
-                self.post_message(worker.hello_message())
-            else:
-                self.post_message({"type": "setup"})
-        elif kind == "command":
-            worker = getattr(self, "_worker", None)
-            if worker is None:
-                self.post_message({"type": "result", "id": data.get("id"), "ok": False, "message": "Not connected."})
-                return
-            on = data.get("on")
-            worker.command(
-                str(data.get("name", "")), on=bool(on) if on is not None else None, request_id=data.get("id")
-            )
-        elif kind == "save_settings":
-            incoming = data.get("settings") or {}
-            settings = merge_settings({**merge_settings(self.get_config()), **incoming})
-            if not self.save_config(json.dumps(settings)):
-                self.post_message({"type": "result", "id": data.get("id"), "ok": False, "message": "Could not save."})
-                return
-            self._stop_worker()
-            worker = self._ensure_worker()
-            self.post_message(self._settings_message())
-            self.post_message(worker.hello_message() if worker else {"type": "setup"})
-            self.post_message({"type": "result", "id": data.get("id"), "ok": True, "message": "Saved."})
+        if data.get("type") == "ready":
+            service.orca_post = self.post_message
+            service.set_preset_host(preset_printer_host())
+        service.submit(data, self.post_message)
 
     def on_lifecycle_event(self, event: Any, ctx: Any) -> None:
-        # A different printer preset may point at a different printer: reconnect if we follow the preset.
-        try:
-            if event != orca.LifecycleEvent.PresetSelected or getattr(ctx, "msg", "") != "printer":
-                return
-        except Exception:
-            return
-        if merge_settings(self.get_config())["host"]:
-            return
-        worker = getattr(self, "_worker", None)
-        if worker and worker.settings.get("host") == preset_printer_host():
-            return
-        self._stop_worker()
-        worker = self._ensure_worker()
-        if getattr(self, "_page_ready", False):
-            with contextlib.suppress(Exception):
-                self.post_message(self._settings_message())
-                self.post_message(worker.hello_message() if worker else {"type": "setup"})
+        # Another printer preset may point at another printer.
+        service: Service | None = getattr(self, "_service", None)
+        with contextlib.suppress(Exception):
+            if service and event == orca.LifecycleEvent.PresetSelected and getattr(ctx, "msg", "") == "printer":
+                service.set_preset_host(preset_printer_host())
 
 
 @orca.plugin
