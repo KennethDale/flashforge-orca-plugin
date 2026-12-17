@@ -4,7 +4,11 @@ OrcaSlicer's **Device** tab stays blank for FlashForge printers. This plugin (Or
 fills it in. The page gives you:
 
 - progress, time left, finish time, layer, and the file name
-- nozzle, bed and chamber temperatures, with a 30-minute chart
+- the print's thumbnail, toolhead speed and the job's filament estimate
+- nozzle and bed temperatures with a 30-minute chart, the part fan, and the chamber on printers that have
+  a chamber sensor (the 5M Pro; the 5M has none)
+- printer details: filament type, nozzle size, Z offset, free storage, firmware, and lifetime print time
+  and filament
 - the printer's camera
 - pause, resume, cancel (click twice to confirm) and the light
 - a notification in OrcaSlicer when a print finishes, is cancelled, fails or pauses

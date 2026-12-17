@@ -6,7 +6,7 @@
 # name = "FlashForge Adventurer 5M"
 # description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-orca-plugin."
 # author = "Kenneth Dale"
-# version = "0.4.0"
+# version = "0.5.0"
 # ///
 # pyright: reportAttributeAccessIssue=false
 # (the ``orca`` module only exists inside OrcaSlicer, so its attributes are unknown to the checker)

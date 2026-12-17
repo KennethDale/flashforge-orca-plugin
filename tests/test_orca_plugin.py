@@ -177,6 +177,11 @@ def test_follows_preset_host_and_controls_the_printer(plugin: ModuleType, sim: S
         state = tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("phase") == "printing")["state"]
         assert state["control"] is True
         assert state["file"] == "thread_guide.gcode"
+        # Extra /detail stats reach the page; the 5M's always-zero chamber reading doesn't.
+        assert "chamber" not in state
+        assert state["filament"] == "PLA" and state["nozzle_size"] == "0.4mm"
+        assert state["lifetime_minutes"] == 14917 and state["job_filament_g"] == 12.6
+        assert state["thumbnail_url"] == f"http://127.0.0.1:{sim.api_port}/getThum"
 
         tab.send({"type": "command", "id": 7, "name": "pause"})
         assert tab.wait_for(lambda m: m["type"] == "result" and m["id"] == 7)["ok"] is True

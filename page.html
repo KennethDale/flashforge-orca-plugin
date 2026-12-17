@@ -64,7 +64,12 @@
   .error[hidden], .ok[hidden] { display: none; }
   .ok { color: var(--good); margin: 10px 0 0; }
 
-  .readouts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 8px; }
+  .file-row { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
+  .file-row .file { margin: 0; }
+  #thumb { width: 72px; height: 72px; object-fit: contain; border-radius: 6px; background: color-mix(in srgb, var(--fg) 6%, var(--bg)); flex: none; }
+  #thumb[hidden], .readouts > div[hidden], .stats > div[hidden] { display: none; }
+  .stats { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; margin-bottom: 8px; }
   .readouts > div { display: grid; }
   .label { font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
   .value { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -154,12 +159,14 @@
         <div class="ring-text"><div id="pct" class="pct">–</div><div id="phase" class="phase">Connecting…</div></div>
       </div>
       <div>
-        <div id="file" class="file"></div>
+        <div class="file-row"><img id="thumb" alt="" hidden><div id="file" class="file"></div></div>
         <dl>
           <div><dt>Remaining</dt><dd id="remaining">–</dd></div>
           <div><dt>Done at</dt><dd id="eta">–</dd></div>
           <div><dt>Elapsed</dt><dd id="elapsed">–</dd></div>
           <div><dt>Layer</dt><dd id="layer">–</dd></div>
+          <div><dt>Speed</dt><dd id="speed">–</dd></div>
+          <div><dt>Filament</dt><dd id="job-filament">–</dd></div>
         </dl>
       </div>
     </section>
@@ -180,7 +187,8 @@
       <div class="readouts">
         <div><span class="label"><span class="sw" style="background:var(--orange)"></span>Nozzle</span><span id="nozzle" class="value">–</span><span id="nozzle-t" class="target"></span></div>
         <div><span class="label"><span class="sw" style="background:var(--blue)"></span>Bed</span><span id="bed" class="value">–</span><span id="bed-t" class="target"></span></div>
-        <div><span class="label">Chamber</span><span id="chamber" class="value">–</span><span id="fan" class="target"></span></div>
+        <div id="chamber-box" hidden><span class="label">Chamber</span><span id="chamber" class="value">–</span><span id="chamber-t" class="target"></span></div>
+        <div><span class="label">Part fan</span><span id="fan" class="value">–</span><span class="target"></span></div>
       </div>
       <canvas id="chart"></canvas>
     </section>
@@ -190,6 +198,20 @@
     <section class="card" id="camera-card">
       <h2>Camera</h2>
       <div class="cam-box"><img id="cam" alt="Printer camera" hidden><span id="cam-msg">Camera off</span></div>
+    </section>
+
+    <section class="card">
+      <h2>Printer</h2>
+      <dl class="stats">
+        <div><dt>Filament</dt><dd id="st-filament">–</dd></div>
+        <div><dt>Nozzle</dt><dd id="st-nozzle">–</dd></div>
+        <div><dt>Z offset</dt><dd id="st-z">–</dd></div>
+        <div><dt>Storage free</dt><dd id="st-disk">–</dd></div>
+        <div><dt>Printed (lifetime)</dt><dd id="st-life-time">–</dd></div>
+        <div><dt>Filament (lifetime)</dt><dd id="st-life-fil">–</dd></div>
+        <div><dt>Firmware</dt><dd id="st-firmware">–</dd></div>
+        <div id="st-error-box" hidden><dt>Error code</dt><dd id="st-error">–</dd></div>
+      </dl>
     </section>
 
     <section class="card">
@@ -247,10 +269,28 @@ function render(s) {
   $("layer").textContent = show && state.layer_total ? `${state.layer ?? 0} / ${state.layer_total}` : "–";
   $("nozzle").textContent = temp(state.nozzle);
   $("bed").textContent = temp(state.bed);
+  // The Adventurer 5M has no chamber sensor; the Pro does.
+  $("chamber-box").hidden = state.chamber == null;
   $("chamber").textContent = temp(state.chamber);
+  $("chamber-t").textContent = state.chamber_target ? `target ${Math.round(state.chamber_target)}°` : "";
   $("nozzle-t").textContent = state.nozzle_target ? `target ${Math.round(state.nozzle_target)}°` : "";
   $("bed-t").textContent = state.bed_target ? `target ${Math.round(state.bed_target)}°` : "";
-  $("fan").textContent = state.fan != null ? `fan ${state.fan}%` : "";
+  $("fan").textContent = state.fan != null ? `${state.fan}%` : "–";
+  $("speed").textContent = active && state.print_speed != null
+    ? `${state.print_speed} mm/s` + (state.speed && state.speed !== 100 ? ` (${state.speed}%)` : "") : "–";
+  $("job-filament").textContent = show && (state.job_filament_g || state.job_filament_mm)
+    ? [state.job_filament_g ? `${state.job_filament_g.toFixed(1)} g` : "", state.job_filament_mm ? `${(state.job_filament_mm / 1000).toFixed(2)} m` : ""].filter(Boolean).join(" · ") : "–";
+  renderThumb(show ? state.thumbnail_url : "", state.file);
+  $("st-filament").textContent = state.filament || "–";
+  $("st-nozzle").textContent = state.nozzle_size || "–";
+  $("st-z").textContent = state.z_offset != null ? `${state.z_offset >= 0 ? "+" : ""}${state.z_offset.toFixed(3)} mm` : "–";
+  $("st-disk").textContent = state.disk_free_gb != null ? `${state.disk_free_gb.toFixed(1)} GB` : "–";
+  $("st-life-time").textContent = state.lifetime_minutes != null ? `${Math.round(state.lifetime_minutes / 60).toLocaleString()} h` : "–";
+  $("st-life-fil").textContent = state.lifetime_filament_m != null
+    ? (state.lifetime_filament_m >= 1000 ? `${(state.lifetime_filament_m / 1000).toFixed(2)} km` : `${Math.round(state.lifetime_filament_m)} m`) : "–";
+  $("st-firmware").textContent = state.firmware || "–";
+  $("st-error-box").hidden = !state.error;
+  $("st-error").textContent = state.error || "";
 
   const can = Boolean(state.control) && state.online;
   $("controls").hidden = !state.online;
@@ -308,6 +348,18 @@ function renderHistory(jobs) {
     chip.textContent = { complete: "Done", cancelled: "Cancelled", error: "Error", running: "Running", unknown: "Unknown" }[job.result] || job.result;
     li.append(name, meta, chip); list.append(li);
   }
+}
+
+// ---- thumbnail: fetched again only when the file changes ------------------------------------------
+let thumbKey = "";
+function renderThumb(url, file) {
+  const img = $("thumb"), key = url ? `${url}|${file || ""}` : "";
+  if (key === thumbKey) return;
+  thumbKey = key;
+  if (!url) { img.hidden = true; img.removeAttribute("src"); return; }
+  img.onload = () => { img.hidden = false; };
+  img.onerror = () => { img.hidden = true; };
+  img.src = url + (url.includes("?") ? "&" : "?") + "f=" + encodeURIComponent(file || "");
 }
 
 // ---- camera: one stream, only while the tab is visible and the printer is online -----------------
