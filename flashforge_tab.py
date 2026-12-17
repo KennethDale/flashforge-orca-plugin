@@ -4,7 +4,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "FlashForge Adventurer 5M"
-# description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-monitor."
+# description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-orca-plugin."
 # author = "Kenneth Dale"
 # version = "0.4.0"
 # ///
@@ -16,9 +16,9 @@ OrcaSlicer's **Device tab** loads a web page from the printer preset's ``print_h
 The plugin serves that page itself on ``http://127.0.0.1:18898``. Its one capability is a script
 whose **Run** (in the Plugins window) reports the plugin's status; loading it starts the service.
 
-The printer client, job tracking and discovery are flashforge-monitor's own ``printer``,
-``monitor``, ``store`` and ``discovery`` modules. In the installable file (built by ``plugins/orca/build.py``) they are embedded
-above this code; in a source checkout they are imported from the package.
+The printer client, job tracking and discovery are flashforge-core's ``printer``,
+``monitor``, ``store`` and ``discovery`` modules. In the installable file (built by ``build.py``) they are embedded
+above this code; in a source checkout they are imported from the installed package.
 
 Everything (the printer polling, the local web server, settings and history files) runs on one
 background thread with its own asyncio loop. OrcaSlicer (2.5.4) audits that thread's network access
@@ -39,11 +39,10 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import orca  # pyright: ignore[reportMissingImports]  # provided by OrcaSlicer
-
-from flashforge_monitor.discovery import PROBES, discover
-from flashforge_monitor.monitor import Monitor
-from flashforge_monitor.printer import Printer, PrinterError, PrinterRejected
-from flashforge_monitor.store import Store
+from flashforge_core.discovery import PROBES, discover
+from flashforge_core.monitor import Monitor
+from flashforge_core.printer import Printer, PrinterError, PrinterRejected
+from flashforge_core.store import Store
 
 WEB_PORT = 18898
 DEFAULTS: dict[str, Any] = {

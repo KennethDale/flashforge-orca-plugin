@@ -1,4 +1,4 @@
-# OrcaSlicer plugin: Adventurer 5M device page
+# FlashForge Adventurer 5M: OrcaSlicer device page
 
 OrcaSlicer's **Device** tab stays blank for FlashForge printers. This plugin (OrcaSlicer 2.5 or newer)
 fills it in. The page gives you:
@@ -10,25 +10,28 @@ fills it in. The page gives you:
 - a notification in OrcaSlicer when a print finishes, is cancelled, fails or pauses
 - a history of prints, kept in the plugin's own folder
 
-![The Device tab in OrcaSlicer](../../docs/orca-device-tab.png)
+![The Device tab in OrcaSlicer](docs/orca-device-tab.png)
 
-The plugin talks to the printer directly on your LAN. It doesn't need the web app, a server or a
+The plugin talks to the printer directly on your LAN. It doesn't need the [web app](https://github.com/KennethDale/flashforge-web-monitor), a server or a
 login. Sending prints still goes through OrcaSlicer's built-in FlashForge print host, as before.
 
 ## Install
 
 ```sh
-python plugins/orca/build.py --install
+git clone https://github.com/KennethDale/flashforge-orca-plugin.git && cd flashforge-orca-plugin
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+python build.py --install
 ```
 
 Then restart OrcaSlicer, open **File → Plugins**, and enable **FlashForge Adventurer 5M**
 and its one capability, **Adventurer 5M device page** (expand the plugin's row to see it).
 
-![File → Plugins: FlashForge Adventurer 5M activated, with its Adventurer 5M device page capability](../../docs/orca-plugins-window.png)
+![File → Plugins: FlashForge Adventurer 5M activated, with its Adventurer 5M device page capability](docs/orca-plugins-window.png)
 
 The plugin adds no tab of its own. It runs in
 the background and serves the page the Device tab shows. **Run** on the capability shows its status.
-You can also build without `--install` and use the **Install plugin** button in the Plugins window on
+You can also run `python build.py` without `--install` and use the **Install plugin** button in the Plugins window on
 `dist/flashforge-adventurer-5m/flashforge_tab.py`.
 
 On first load, OrcaSlicer asks once for the plugin's permissions; answer **Yes**. These cover
@@ -67,7 +70,7 @@ open the address in a browser on the same computer.
    records its serial number, so the plugin finds that printer again if its address changes. You
    can still type an address under Settings.
 
-![The Settings panel: printer address, CheckCode, serial number, camera and notifications](../../docs/orca-device-settings.png)
+![The Settings panel: printer address, CheckCode, serial number, camera and notifications](docs/orca-device-settings.png)
 
 Without the CheckCode the page is a read-only monitor with basic readings.
 
@@ -92,7 +95,7 @@ holds the less common settings:
 - The local page listens on 127.0.0.1 only. It refuses requests whose `Host` isn't localhost, and
   messages without its own header. This blocks DNS rebinding and cross-site posts from web pages.
 - The printer serves its camera to one viewer at a time. The page only opens the stream while it's
-  visible. If the web app or another viewer already has the stream, the page shows "Camera not
+  visible. If the [web app](https://github.com/KennethDale/flashforge-web-monitor) or another viewer already has the stream, the page shows "Camera not
   available" and retries.
 - Errors from the plugin go to OrcaSlicer's `log/python_*.log` in its data folder. Permission
   prompts and refusals are logged as `[AUDIT ...]` lines in `log/debug_*.log`.
@@ -111,10 +114,10 @@ holds the less common settings:
 
 ## How it's built
 
-`flashforge_tab.py` is the plugin, and `page.html` is the page. It reuses the web app's
-`printer.py`, `monitor.py`, `store.py` and `discovery.py` unchanged. OrcaSlicer loads a single `.py` file, so
+`flashforge_tab.py` is the plugin, and `page.html` is the page. It reuses the printer client from
+[flashforge-core](https://github.com/KennethDale/flashforge-core) (`printer`, `monitor`, `store` and `discovery`) unchanged. OrcaSlicer loads a single `.py` file, so
 `build.py` embeds those modules and the page into one file and registers them as the
-`flashforge_monitor` package at import time.
+`flashforge_core` package at import time.
 
 One background thread with its own asyncio loop does all the work: polling the printer, serving the
 local page, and reading and writing the settings and history. OrcaSlicer 2.5.4 audits that thread
@@ -129,6 +132,6 @@ CheckCode is set.
 The page talks to the plugin through a small `window.orca` bridge, which the server adds to the page
 it serves. The bridge uses `fetch` and an `EventSource` stream.
 
-Tests: `tests/test_orca_plugin.py` runs the plugin against a fake `orca` module and the simulator.
+Tests: `pytest` runs `tests/test_orca_plugin.py`, which runs the plugin against a fake `orca` module and the simulator.
 It covers discovery, controls, the CheckCode, the local page over HTTP (including the localhost
 checks and retries) and the built single file.

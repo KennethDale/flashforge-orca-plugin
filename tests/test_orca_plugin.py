@@ -1,4 +1,4 @@
-"""The OrcaSlicer plugin (plugins/orca), loaded against a fake ``orca`` module and the simulator."""
+"""The OrcaSlicer plugin, loaded against a fake ``orca`` module and the simulator."""
 
 from __future__ import annotations
 
@@ -15,14 +15,13 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import fake_orca  # tests/ is on sys.path under pytest
 import httpx
 import pytest
-
-import fake_orca  # tests/ is on sys.path under pytest
-from flashforge_monitor.simulator import CHECK_CODE, SERIAL, SimPrinter
+from flashforge_core.simulator import CHECK_CODE, SERIAL, SimPrinter
 
 ROOT = Path(__file__).resolve().parents[1]
-PLUGIN_DIR = ROOT / "plugins" / "orca"
+PLUGIN_DIR = ROOT
 
 
 @pytest.fixture
@@ -282,14 +281,14 @@ def test_device_tab_page_over_http(plugin: ModuleType, sim: SimPrinter) -> None:
 
 
 def test_built_plugin_runs_with_embedded_modules(tmp_path: Path) -> None:
-    """The generated single file must work without flashforge_monitor installed."""
+    """The generated single file must work without flashforge_core installed."""
     subprocess.run([sys.executable, str(PLUGIN_DIR / "build.py")], check=True, cwd=ROOT, capture_output=True)
     built = ROOT / "dist" / "flashforge-adventurer-5m" / "flashforge_tab.py"
     script = f"""
 import runpy, sys
 sys.modules["orca"] = __import__("fake_orca")
 g = runpy.run_path({str(built)!r})
-import flashforge_monitor.monitor as m
+import flashforge_core.monitor as m
 assert m.__file__.startswith("<embedded"), m.__file__
 assert g["DevicePage"]().get_name() == "Adventurer 5M device page"
 assert "<html" in g["browser_page"]()
