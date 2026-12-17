@@ -91,6 +91,9 @@
   #settings[hidden] { display: none; }
   .form { display: grid; grid-template-columns: max-content 1fr; gap: 10px 12px; align-items: center; }
   .form input[type=text], .form input[type=password] { font: inherit; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); width: 100%; }
+  #found { grid-column: 2; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  #found li { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  #found li span { flex: 1; } #found li button { flex: none; padding: 5px 12px; }
   .hint { grid-column: 2; color: var(--muted); font-size: .8rem; margin-top: -6px; }
 </style>
 </head>
@@ -120,6 +123,9 @@
       <label for="s-host">IP address</label>
       <input id="s-host" type="text" placeholder="from the printer preset">
       <span id="s-host-hint" class="hint"></span>
+      <span></span>
+      <div class="buttons"><button id="s-find" type="button" style="flex:none">Find printers on the network</button><span id="s-find-msg" class="muted" style="align-self:center"></span></div>
+      <ul id="found"></ul>
       <label for="s-code">CheckCode</label>
       <input id="s-code" type="password" placeholder="printer screen: Settings → Network">
       <span class="hint">Needed for file name, time left, layers and the controls. The printer must be in LAN-only mode.</span>
@@ -348,15 +354,41 @@ $("cancel").onclick = (e) => {
 
 // ---- settings ------------------------------------------------------------------------------------
 function fillSettings() {
-  $("s-host").value = settings.host_from_preset ? "" : (settings.settings.host || "");
-  $("s-host").placeholder = settings.preset_host ? `${settings.preset_host} (from the printer preset)` : "e.g. 192.168.1.50";
-  $("s-host-hint").textContent = settings.preset_host ? "Leave empty to follow the selected printer preset." : "No FlashForge printer preset with an IP address is selected.";
+  $("s-host").value = settings.settings.host || "";
+  const source = settings.host_source;
+  $("s-host").placeholder = source === "preset" ? `${settings.host} (from the printer preset)`
+    : source === "discovered" ? `${settings.host} (found on the network)` : "found automatically";
+  $("s-host-hint").textContent = "Leave empty to use the selected FlashForge printer preset's address, or else the printer found on the network.";
+  renderFound(settings.discovered || []);
   $("s-code").value = settings.settings.check_code || "";
   $("s-serial").value = settings.settings.serial || "";
   $("s-camera").checked = settings.settings.camera !== false;
   $("s-notify").checked = settings.settings.notifications !== false;
   $("s-web").textContent = settings.web_error || (settings.web_url ? `Shows this page at ${settings.web_url}` : "");
 }
+function renderFound(printers) {
+  const list = $("found");
+  list.replaceChildren();
+  for (const p of printers) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = `${p.name} · ${p.host}` + (p.serial && p.serial !== p.name ? ` · ${p.serial}` : "") + (p.firmware ? ` · firmware ${p.firmware}` : "");
+    const use = document.createElement("button");
+    use.type = "button";
+    const current = settings.host === p.host;
+    use.textContent = current ? "In use" : "Use";
+    use.disabled = current;
+    use.onclick = () => send({ type: "save_settings", id: nextId++, settings: { host: p.host, serial: p.serial } });
+    li.append(label, use);
+    list.append(li);
+  }
+}
+$("s-find").onclick = () => {
+  $("s-find").disabled = true;
+  $("s-find-msg").textContent = "Searching…";
+  send({ type: "discover" });
+};
+
 $("gear").onclick = () => { $("settings").hidden = !$("settings").hidden; $("settings-msg").hidden = true; if (settings.settings) fillSettings(); };
 $("s-close").onclick = () => { $("settings").hidden = true; };
 $("settings-form").onsubmit = (e) => {
@@ -388,10 +420,17 @@ window.orca.onMessage((m) => {
     case "state":
       temps = m.temps || temps; render(m.state); drawChart(); break;
     case "history": renderHistory(m.history); break;
+    case "discovered":
+      $("s-find").disabled = false;
+      $("s-find-msg").textContent = m.printers.length ? `Found ${m.printers.length}.` : "No printers answered. Is it on and on this network?";
+      renderFound(m.printers);
+      break;
     case "settings": settings = m; if (!$("settings").hidden) fillSettings(); break;
     case "setup":
       cameraUrl = ""; render({ phase: "unknown" });
-      banner("Set the printer's IP address and CheckCode in Settings, or select a FlashForge printer preset with an IP address.");
+      banner(settings.discovered && settings.discovered.length > 1
+        ? "Several printers were found: pick one under Settings."
+        : "No printer found on the network. Check it's switched on, or enter its IP address in Settings.");
       $("settings").hidden = false; if (settings.settings) fillSettings(); break;
     case "result": {
       const b = pending.get(m.id);

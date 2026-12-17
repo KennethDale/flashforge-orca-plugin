@@ -46,8 +46,12 @@ FlashForge printers, so add it to your user printer preset's JSON file (with Orc
 1. On the printer, turn on **LAN-only mode** (Settings → Network) and note the **CheckCode**.
 2. Open the Device tab, or the Adventurer 5M tab. Until the code is set, the warning bar at the top
    has a **CheckCode** box: type it in and click **Save**.
-3. The IP address comes from the selected FlashForge printer preset (Printer settings →
-   Connection). To use another, enter it under **⚙ Settings**.
+3. You don't need to enter the IP address. The plugin uses the selected FlashForge printer preset's
+   address (Printer settings → Connection). Without one, it finds the printer on the network:
+   printers answer a UDP broadcast with their name, serial number and firmware. If it finds
+   several, choose one under **⚙ Settings → Find printers on the network**. Choosing one also
+   records its serial number, so the plugin finds that printer again if its address changes. You
+   can still type an address under Settings.
 
 Without the CheckCode the page is a read-only monitor with basic readings.
 
@@ -57,9 +61,9 @@ The page saves its settings to `settings.json` in the plugin's data folder
 
 | Key | Default | Meaning |
 |---|---|---|
-| `host` | empty | Printer IP. Empty: use the selected FlashForge printer preset's IP |
+| `host` | empty | Printer IP. Empty: the selected FlashForge printer preset's IP, else the printer found on the network |
 | `check_code` | empty | Enables controls and detailed status |
-| `serial` | empty | Read from the printer if empty |
+| `serial` | empty | Read from the printer if empty. With several printers, picks which one discovery uses |
 | `camera` | `true` | Show the camera |
 | `notifications` | `true` | OrcaSlicer notifications when a print ends or pauses |
 | `poll_active` / `poll_idle` | `2` / `5` | Seconds between polls |

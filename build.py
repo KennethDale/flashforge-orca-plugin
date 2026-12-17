@@ -1,7 +1,7 @@
 """Build the single-file OrcaSlicer plugin.
 
 OrcaSlicer loads one ``.py`` file per plugin folder, so this embeds flashforge-monitor's
-``printer``, ``store`` and ``monitor`` modules and the tab's HTML into
+``printer``, ``store``, ``monitor`` and ``discovery`` modules and the tab's HTML into
 ``dist/flashforge-adventurer-5m/flashforge_tab.py``. The embedded modules are registered as the
 ``flashforge_monitor`` package at import time, so the plugin code is identical in both forms.
 
@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PACKAGE = ROOT / "src" / "flashforge_monitor"
-MODULES = ("printer", "store", "monitor")  # dependency order
+MODULES = ("printer", "store", "monitor", "discovery")  # dependency order
 FOLDER = "flashforge-adventurer-5m"
 OUT = ROOT / "dist" / FOLDER / "flashforge_tab.py"
 FUTURE = "from __future__ import annotations\n"

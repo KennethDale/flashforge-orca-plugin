@@ -6,7 +6,7 @@
 # name = "FlashForge Adventurer 5M"
 # description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-monitor."
 # author = "Kenneth Dale"
-# version = "0.2.0"
+# version = "0.3.0"
 # ///
 # pyright: reportAttributeAccessIssue=false
 # (the ``orca`` module only exists inside OrcaSlicer, so its attributes are unknown to the checker)
@@ -42,13 +42,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import orca  # pyright: ignore[reportMissingImports]  # provided by OrcaSlicer
 
+from flashforge_monitor.discovery import PROBES, discover
 from flashforge_monitor.monitor import Monitor
 from flashforge_monitor.printer import Printer, PrinterError, PrinterRejected
 from flashforge_monitor.store import Store
 
 WEB_PORT = 18898
 DEFAULTS: dict[str, Any] = {
-    "host": "",  # empty: use the IP address of the selected FlashForge printer preset
+    "host": "",  # empty: the selected FlashForge printer preset's IP, else find the printer on the LAN
     "check_code": "",
     "serial": "",  # empty: read from the printer
     "name": "Adventurer 5M",
@@ -154,11 +155,15 @@ class Service:
         data_dir: Path | None = None,
         notify: Callable[[str, str], None] | None = None,
         preset_host: str = "",
+        discovery_probes: tuple[tuple[str, int], ...] | None = None,
     ) -> None:
         self.base_config = base_config
         self.data_dir = data_dir
         self.notify = notify
         self.preset_host = preset_host
+        self.discovery_probes = PROBES if discovery_probes is None else discovery_probes
+        self.discovered: list[dict[str, Any]] = []
+        self.discovered_host = ""
         self.stored = self._read_stored()
         self.orca_post: Reply | None = None  # the Adventurer 5M tab, once its page has loaded
         self.web_port = 0
@@ -177,11 +182,33 @@ class Service:
     # --- settings -----------------------------------------------------------------------------
     @property
     def settings(self) -> dict[str, Any]:
+        """Effective settings. The printer is, in order: the host set in the plugin, the selected
+        FlashForge printer preset's host, or the printer found on the LAN."""
         out = merge_settings(self.base_config, self.stored)
-        out["host_from_preset"] = not out["host"] and bool(self.preset_host)
-        if not out["host"]:
-            out["host"] = self.preset_host
+        if out["host"]:
+            out["host_source"] = "settings"
+        elif self.preset_host:
+            out["host"], out["host_source"] = self.preset_host, "preset"
+        elif self.discovered_host:
+            out["host"], out["host_source"] = self.discovered_host, "discovered"
+        else:
+            out["host_source"] = ""
+        out["host_from_preset"] = out["host_source"] == "preset"
         return out
+
+    def _pick_discovered(self) -> str:
+        """The printer to use from the last discovery: the configured serial, else the only one."""
+        serial = merge_settings(self.base_config, self.stored)["serial"]
+        if serial:
+            return next((p["host"] for p in self.discovered if p["serial"] == serial), "")
+        return self.discovered[0]["host"] if len(self.discovered) == 1 else ""
+
+    async def _discover(self) -> list[dict[str, Any]]:
+        try:
+            self.discovered = await discover(2.0, self.discovery_probes)
+        except OSError:
+            self.discovered = []
+        return self.discovered
 
     def _settings_file(self) -> Path | None:
         return self.data_dir / "settings.json" if self.data_dir else None
@@ -282,13 +309,18 @@ class Service:
 
     async def _restart_monitor(self) -> None:
         await self._stop_monitor()
+        explicit = merge_settings(self.base_config, self.stored)["host"]
+        if not explicit and not self.preset_host:
+            await self._discover()
+            self.discovered_host = self._pick_discovered()
         s = self.settings
         if not s["host"]:
             return
         assert self.store is not None
+        found = next((p for p in self.discovered if p["host"] == s["host"]), None)
         self.printer = Printer(
             host=s["host"],
-            serial=s["serial"],
+            serial=s["serial"] or (found or {}).get("serial", ""),
             check_code=s["check_code"],
             tcp_port=int(s["tcp_port"]),
             api_port=int(s["api_port"]),
@@ -352,8 +384,11 @@ class Service:
         s = self.settings
         return {
             "type": "settings",
-            "settings": {k: ("" if k == "host" and s["host_from_preset"] else s[k]) for k in EDITABLE},
+            "settings": {k: ("" if k == "host" and s["host_source"] != "settings" else s[k]) for k in EDITABLE},
             "host_from_preset": s["host_from_preset"],
+            "host_source": s["host_source"],
+            "host": s["host"],
+            "discovered": self.discovered,
             "preset_host": self.preset_host,
             "web_url": f"http://127.0.0.1:{self.web_port}/" if self.web_port else "",
             "web_error": self.web_error,
@@ -388,6 +423,8 @@ class Service:
             reply(self.hello_message())
         elif kind == "command":
             reply(await self._command(msg))
+        elif kind == "discover":
+            reply({"type": "discovered", "printers": await self._discover()})
         elif kind == "save_settings":
             incoming = msg.get("settings")
             if not isinstance(incoming, dict):

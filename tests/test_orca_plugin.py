@@ -31,6 +31,7 @@ def plugin() -> Iterator[ModuleType]:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.__dict__["PROBES"] = ()  # keep discovery off the real network
     yield module
     sys.modules.pop("orca", None)
 
@@ -109,6 +110,24 @@ def test_asks_for_setup_without_a_printer(plugin: ModuleType) -> None:
         settings = tab.wait_for(lambda m: m["type"] == "settings")
         assert settings["preset_host"] == ""
         assert settings["web_url"].startswith("http://127.0.0.1:")
+    finally:
+        tab.on_unload()
+
+
+def test_finds_the_printer_on_the_network(plugin: ModuleType, sim: SimPrinter) -> None:
+    plugin.__dict__["PROBES"] = (("127.0.0.1", sim.discovery_port),)
+    tab = make_tab(plugin, sim_config(sim, serial=""))
+    try:
+        tab.on_message({"type": "ready"})
+        settings = tab.wait_for(lambda m: m["type"] == "settings")
+        assert settings["host_source"] == "discovered" and settings["host"] == "127.0.0.1"
+        assert settings["settings"]["host"] == ""
+        assert settings["discovered"][0]["serial"] == SERIAL
+        # The serial from discovery is enough for the HTTP API: controls work without typing it.
+        tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("control"))
+        tab.on_message({"type": "discover"})
+        found = tab.wait_for(lambda m: m["type"] == "discovered")
+        assert [p["host"] for p in found["printers"]] == ["127.0.0.1"]
     finally:
         tab.on_unload()
 
