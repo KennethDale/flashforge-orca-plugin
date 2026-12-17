@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -84,7 +86,9 @@ def make_tab(plugin: ModuleType, config: str) -> Any:
 def test_registers_tab_with_thread_permission(plugin: ModuleType) -> None:
     plugin.FlashForgePlugin().register_capabilities()
     assert fake_orca.registered == [plugin.FlashForgeTab]
-    assert fake_orca.permissions == [{"threading": True}]
+    [asked] = fake_orca.permissions
+    assert asked["threading"] is True
+    assert "('127.0.0.1', 18898)" in asked["network_socket"]
     tab = plugin.FlashForgeTab()
     assert tab.get_name() == "Adventurer 5M"
     assert "window.orca.postMessage" in tab.get_ui()
@@ -184,6 +188,34 @@ def test_check_code_saved_from_the_page(plugin: ModuleType, sim: SimPrinter, tmp
     # A restart picks the saved code up again.
     service = plugin.Service(sim_config(sim, host="127.0.0.1", check_code="wrong"), tmp_path)
     assert service.settings["check_code"] == CHECK_CODE
+
+
+def test_registration_asks_for_the_preset_printer(plugin: ModuleType) -> None:
+    fake_orca.preset_config.update(host_type="flashforge", print_host="10.1.2.3")
+    plugin.FlashForgePlugin().register_capabilities()
+    sockets = fake_orca.permissions[0]["network_socket"]
+    assert "('10.1.2.3', 8899)" in sockets and "('10.1.2.3', 8898)" in sockets
+
+
+def test_device_tab_page_retries_until_it_can_open(plugin: ModuleType) -> None:
+    """OrcaSlicer refuses the first network attempt while its permission prompt is up."""
+    blocker = socket.socket()
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen()
+    port = blocker.getsockname()[1]
+    service = plugin.Service({"web_port": port})
+    service.start()
+    try:
+        assert service.web_port == 0 and "isn't available" in service.web_error
+        blocker.close()
+        deadline = time.monotonic() + 10
+        while service.web_port != port and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert service.web_port == port and service.web_error == ""
+        assert httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=5).text == "ok"
+    finally:
+        blocker.close()
+        service.stop()
 
 
 def test_device_tab_page_over_http(plugin: ModuleType, sim: SimPrinter) -> None:

@@ -6,7 +6,7 @@
 # name = "FlashForge Adventurer 5M"
 # description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-monitor."
 # author = "Kenneth Dale"
-# version = "0.3.1"
+# version = "0.3.2"
 # ///
 # pyright: reportAttributeAccessIssue=false
 # (the ``orca`` module only exists inside OrcaSlicer, so its attributes are unknown to the checker)
@@ -227,8 +227,10 @@ class Service:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # it holds the CheckCode
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # Plain open() + chmod: OrcaSlicer allows these inside its own data folder without a prompt
+        # (os.open with flags is audited as an unknown write and always prompts).
+        with open(tmp, "w", encoding="utf-8") as handle:
+            os.chmod(tmp, 0o600)  # it holds the CheckCode
             json.dump(self.stored, handle, indent=2)
         os.replace(tmp, path)
 
@@ -258,12 +260,14 @@ class Service:
     async def _main(self) -> None:
         self._stop = asyncio.Event()
         self.store = self._open_store()
-        await self._start_web()
+        web_retry = None if await self._start_web() else asyncio.create_task(self._keep_trying_web())
         await self._restart_monitor()
         self._ready.set()
         try:
             await self._stop.wait()
         finally:
+            if web_retry:
+                web_retry.cancel()
             await self._stop_monitor()
             for queue in self._clients.values():
                 with contextlib.suppress(asyncio.QueueFull):
@@ -459,14 +463,28 @@ class Service:
         return result
 
     # --- local web server (the Device tab) ----------------------------------------------------
-    async def _start_web(self) -> None:
+    async def _start_web(self) -> bool:
         port = int(self.settings["web_port"])
         try:
             self._server = await asyncio.start_server(self._http, "127.0.0.1", port)
-        except OSError as error:
-            self.web_error = f"Could not open the Device tab page on port {port}: {error.strerror or error}"
-            return
+        except OSError as error:  # includes PermissionError from OrcaSlicer's permission prompt
+            self.web_error = f"The Device tab page on port {port} isn't available yet: {error.strerror or error}"
+            return False
         self.web_port = self._server.sockets[0].getsockname()[1]
+        self.web_error = ""
+        return True
+
+    async def _keep_trying_web(self) -> None:
+        """Retry the local page until it opens.
+
+        OrcaSlicer asks permission for network access off the main thread without waiting for the
+        answer: the first attempt is refused and a later one succeeds once the user says Yes.
+        """
+        delay = 2.0
+        while not await self._start_web():
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 15.0)
+        self.broadcast(self.settings_message())
 
     async def _http(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -633,5 +651,11 @@ class FlashForgeTab(orca.pages.PagesPluginCapabilityBase):
 @orca.plugin
 class FlashForgePlugin(orca.base):
     def register_capabilities(self) -> None:
-        orca.request_permissions(threading=True)
+        # Ask once, up front, for the network targets we know of. Without this OrcaSlicer prompts on
+        # first use from the plugin's thread and refuses that first attempt.
+        sockets = [f"('127.0.0.1', {WEB_PORT})", "('0.0.0.0', 0)", *(str(target) for target in PROBES)]
+        host = preset_printer_host()
+        if host:
+            sockets += [f"('{host}', {DEFAULTS['tcp_port']})", f"('{host}', {DEFAULTS['api_port']})"]
+        orca.request_permissions(threading=True, network_socket=sockets)
         orca.register_capability(FlashForgeTab)

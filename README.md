@@ -23,8 +23,11 @@ Then restart OrcaSlicer, open **Plugins** from the main menu, and enable **Flash
 You can also build without `--install` and use **Plugins → Install local plugin** on
 `dist/flashforge-adventurer-5m/flashforge_tab.py`.
 
-On first load, OrcaSlicer asks to let the plugin create a thread; answer **Yes**. It also installs
-the one dependency, `httpx`.
+On first load, OrcaSlicer asks once for the plugin's permissions; answer **Yes**. These cover
+creating a thread, the local page on port 18898, discovery, and the printer's ports. It also installs
+the one dependency, `httpx`. Later, OrcaSlicer may ask about other network targets, for example
+after you choose a different printer. While a prompt is open the first attempt is refused, and the
+plugin keeps retrying until you answer.
 
 ### Show it in the Device tab
 
