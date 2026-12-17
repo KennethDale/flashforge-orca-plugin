@@ -94,6 +94,10 @@
   #found { grid-column: 2; list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   #found li { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
   #found li span { flex: 1; } #found li button { flex: none; padding: 5px 12px; }
+  .secret { display: flex; gap: 6px; align-items: center; flex: 1 1 260px; min-width: 0; }
+  .secret input { flex: 1 1 auto; min-width: 0; }
+  button.reveal { flex: none; padding: 6px 10px; font-weight: 500; }
+  button.reveal[aria-pressed="true"] { background: var(--bg); border-color: var(--muted); }
   .hint { grid-column: 2; color: var(--muted); font-size: .8rem; margin-top: -6px; }
 </style>
 </head>
@@ -111,7 +115,7 @@
     <span id="banner"></span>
     <form id="banner-form" autocomplete="off" hidden>
       <label for="b-code">CheckCode</label>
-      <input id="b-code" type="password" placeholder="printer screen: Settings → Network">
+      <span class="secret"><input id="b-code" type="password" placeholder="printer screen: Settings → Network"><button type="button" class="reveal" data-for="b-code" aria-pressed="false">Show</button></span>
       <button class="primary" type="submit">Save</button>
       <span id="b-msg" class="muted"></span>
     </form>
@@ -127,7 +131,7 @@
       <div class="buttons"><button id="s-find" type="button" style="flex:none">Find printers on the network</button><span id="s-find-msg" class="muted" style="align-self:center"></span></div>
       <ul id="found"></ul>
       <label for="s-code">CheckCode</label>
-      <input id="s-code" type="password" placeholder="printer screen: Settings → Network">
+      <span class="secret"><input id="s-code" type="password" placeholder="printer screen: Settings → Network"><button type="button" class="reveal" data-for="s-code" aria-pressed="false">Show</button></span>
       <span class="hint">Needed for file name, time left, layers and the controls. The printer must be in LAN-only mode.</span>
       <label for="s-serial">Serial number</label>
       <input id="s-serial" type="text" placeholder="read from the printer">
@@ -222,7 +226,7 @@ function banner(text, askCode) {
   $("banner").textContent = text || "";
   const form = $("banner-form"), wasHidden = form.hidden;
   form.hidden = !askCode;
-  if (askCode && wasHidden) { $("b-code").value = ""; $("b-msg").textContent = ""; }
+  if (askCode && wasHidden) { $("b-code").value = ""; $("b-msg").textContent = ""; setRevealed(document.querySelector('[data-for="b-code"]'), false); }
 }
 
 function render(s) {
@@ -361,6 +365,7 @@ function fillSettings() {
   $("s-host-hint").textContent = "Leave empty to use the selected FlashForge printer preset's address, or else the printer found on the network.";
   renderFound(settings.discovered || []);
   $("s-code").value = settings.settings.check_code || "";
+  setRevealed(document.querySelector('[data-for="s-code"]'), false);
   $("s-serial").value = settings.settings.serial || "";
   $("s-camera").checked = settings.settings.camera !== false;
   $("s-notify").checked = settings.settings.notifications !== false;
@@ -397,6 +402,18 @@ $("settings-form").onsubmit = (e) => {
     host: $("s-host").value.trim(), check_code: $("s-code").value.trim(), serial: $("s-serial").value.trim(),
     camera: $("s-camera").checked, notifications: $("s-notify").checked } });
 };
+
+// Show / hide the CheckCode as typed.
+function setRevealed(button, on) {
+  $(button.dataset.for).type = on ? "text" : "password";
+  button.textContent = on ? "Hide" : "Show";
+  button.setAttribute("aria-pressed", String(on));
+  button.title = on ? "Hide the code" : "Show the code";
+}
+for (const button of document.querySelectorAll("button.reveal")) {
+  setRevealed(button, false);
+  button.onclick = () => { setRevealed(button, $(button.dataset.for).type === "password"); $(button.dataset.for).focus(); };
+}
 
 $("banner-form").onsubmit = (e) => {
   e.preventDefault();
