@@ -10,6 +10,8 @@ fills it in. The page gives you:
 - a notification in OrcaSlicer when a print finishes, is cancelled, fails or pauses
 - a history of prints, kept in the plugin's own folder
 
+![The Device tab in OrcaSlicer](../../docs/orca-device-tab.png)
+
 The plugin talks to the printer directly on your LAN. It doesn't need the web app, a server or a
 login. Sending prints still goes through OrcaSlicer's built-in FlashForge print host, as before.
 
@@ -19,10 +21,14 @@ login. Sending prints still goes through OrcaSlicer's built-in FlashForge print 
 python plugins/orca/build.py --install
 ```
 
-Then restart OrcaSlicer, open **Plugins** from the main menu, and enable **FlashForge Adventurer 5M**
-and its one capability, **Adventurer 5M device page**. The plugin adds no tab of its own. It runs in
+Then restart OrcaSlicer, open **File → Plugins**, and enable **FlashForge Adventurer 5M**
+and its one capability, **Adventurer 5M device page** (expand the plugin's row to see it).
+
+![File → Plugins: FlashForge Adventurer 5M activated, with its Adventurer 5M device page capability](../../docs/orca-plugins-window.png)
+
+The plugin adds no tab of its own. It runs in
 the background and serves the page the Device tab shows. **Run** on the capability shows its status.
-You can also build without `--install` and use **Plugins → Install local plugin** on
+You can also build without `--install` and use the **Install plugin** button in the Plugins window on
 `dist/flashforge-adventurer-5m/flashforge_tab.py`.
 
 On first load, OrcaSlicer asks once for the plugin's permissions; answer **Yes**. These cover
@@ -60,6 +66,8 @@ open the address in a browser on the same computer.
    several, choose one under **⚙ Settings → Find printers on the network**. Choosing one also
    records its serial number, so the plugin finds that printer again if its address changes. You
    can still type an address under Settings.
+
+![The Settings panel: printer address, CheckCode, serial number, camera and notifications](../../docs/orca-device-settings.png)
 
 Without the CheckCode the page is a read-only monitor with basic readings.
 
