@@ -76,24 +76,51 @@ def sim_config(sim: SimPrinter, **extra: Any) -> str:
     )
 
 
-def make_tab(plugin: ModuleType, config: str) -> Any:
-    tab = plugin.FlashForgeTab()
-    tab._saved_config = config
-    tab.on_load()
-    return tab
+class Page:
+    """The plugin loaded by OrcaSlicer, plus a page talking to it (like the Device tab does)."""
+
+    def __init__(self, plugin: ModuleType, config: str) -> None:
+        self.capability = plugin.DevicePage()
+        self.capability._saved_config = config
+        self.capability.on_load()
+        self.service = self.capability._service
+        self.inbox = fake_orca.Inbox()
+        self.service.listeners.append(self.inbox)
+
+    def send(self, msg: dict[str, Any]) -> None:
+        self.service.submit(msg, self.inbox)
+
+    def wait_for(self, predicate: Any, timeout: float = 10.0) -> dict[str, Any]:
+        return self.inbox.wait_for(predicate, timeout)
+
+    def on_unload(self) -> None:
+        self.capability.on_unload()
 
 
-def test_registers_tab_with_thread_permission(plugin: ModuleType) -> None:
+def make_tab(plugin: ModuleType, config: str) -> Page:
+    return Page(plugin, config)
+
+
+def test_registers_a_script_capability_and_permissions(plugin: ModuleType) -> None:
     plugin.FlashForgePlugin().register_capabilities()
-    assert fake_orca.registered == [plugin.FlashForgeTab]
+    assert fake_orca.registered == [plugin.DevicePage]
     [asked] = fake_orca.permissions
     assert asked["threading"] is True
     assert "('127.0.0.1', 18898)" in asked["network_socket"]
-    tab = plugin.FlashForgeTab()
-    assert tab.get_name() == "Adventurer 5M"
-    assert "window.orca.postMessage" in tab.get_ui()
-    assert "EventSource" not in tab.get_ui()  # the browser bridge is only for the Device tab
-    assert "EventSource" in plugin.browser_page()
+    assert plugin.DevicePage().get_name() == "Adventurer 5M device page"
+    page = plugin.browser_page()
+    assert "EventSource" in page and "window.orca.postMessage" in page
+
+
+def test_run_reports_status(plugin: ModuleType) -> None:
+    tab = make_tab(plugin, '{"web_port": 0}')
+    try:
+        result = tab.capability.execute()
+        assert result.status == fake_orca.PluginResult.Success
+        assert f"http://127.0.0.1:{tab.service.web_port}/" in result.message
+        assert "Printer: none found" in result.message and "CheckCode: not set" in result.message
+    finally:
+        tab.on_unload()
 
 
 def test_merge_settings_drops_unknown_and_bad_values(plugin: ModuleType) -> None:
@@ -109,7 +136,7 @@ def test_merge_settings_drops_unknown_and_bad_values(plugin: ModuleType) -> None
 def test_asks_for_setup_without_a_printer(plugin: ModuleType) -> None:
     tab = make_tab(plugin, '{"web_port": 0}')
     try:
-        tab.on_message({"type": "ready"})
+        tab.send({"type": "ready"})
         tab.wait_for(lambda m: m["type"] == "setup")
         settings = tab.wait_for(lambda m: m["type"] == "settings")
         assert settings["preset_host"] == ""
@@ -122,14 +149,14 @@ def test_finds_the_printer_on_the_network(plugin: ModuleType, sim: SimPrinter) -
     plugin.__dict__["PROBES"] = (("127.0.0.1", sim.discovery_port),)
     tab = make_tab(plugin, sim_config(sim, serial=""))
     try:
-        tab.on_message({"type": "ready"})
+        tab.send({"type": "ready"})
         settings = tab.wait_for(lambda m: m["type"] == "settings")
         assert settings["host_source"] == "discovered" and settings["host"] == "127.0.0.1"
         assert settings["settings"]["host"] == ""
         assert settings["discovered"][0]["serial"] == SERIAL
         # The serial from discovery is enough for the HTTP API: controls work without typing it.
         tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("control"))
-        tab.on_message({"type": "discover"})
+        tab.send({"type": "discover"})
         found = tab.wait_for(lambda m: m["type"] == "discovered")
         assert [p["host"] for p in found["printers"]] == ["127.0.0.1"]
     finally:
@@ -141,7 +168,7 @@ def test_follows_preset_host_and_controls_the_printer(plugin: ModuleType, sim: S
     fake_orca.storage_dir[0] = str(tmp_path)
     tab = make_tab(plugin, sim_config(sim))
     try:
-        tab.on_message({"type": "ready"})
+        tab.send({"type": "ready"})
         settings = tab.wait_for(lambda m: m["type"] == "settings")
         assert settings["host_from_preset"] is True
         hello = tab.wait_for(lambda m: m["type"] == "hello")
@@ -152,18 +179,18 @@ def test_follows_preset_host_and_controls_the_printer(plugin: ModuleType, sim: S
         assert state["control"] is True
         assert state["file"] == "thread_guide.gcode"
 
-        tab.on_message({"type": "command", "id": 7, "name": "pause"})
+        tab.send({"type": "command", "id": 7, "name": "pause"})
         assert tab.wait_for(lambda m: m["type"] == "result" and m["id"] == 7)["ok"] is True
         tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("phase") == "paused")
         assert any("Print paused" in text for _, text in fake_orca.notifications)
 
-        tab.on_message({"type": "command", "id": 8, "name": "cancel"})
+        tab.send({"type": "command", "id": 8, "name": "cancel"})
         assert tab.wait_for(lambda m: m["type"] == "result" and m["id"] == 8)["ok"] is True
         history = tab.wait_for(lambda m: m["type"] == "history" and m["history"][0]["result"] == "cancelled")
         assert history["history"][0]["file"] == "thread_guide.gcode"
         assert any("Print cancelled: thread_guide.gcode" in text for _, text in fake_orca.notifications)
 
-        tab.on_message({"type": "command", "id": 9, "name": "resume"})
+        tab.send({"type": "command", "id": 9, "name": "resume"})
         result = tab.wait_for(lambda m: m["type"] == "result" and m["id"] == 9)
         assert result["ok"] is False and "no print" in result["message"]
     finally:
@@ -175,9 +202,9 @@ def test_check_code_saved_from_the_page(plugin: ModuleType, sim: SimPrinter, tmp
     fake_orca.storage_dir[0] = str(tmp_path)
     tab = make_tab(plugin, sim_config(sim, host="127.0.0.1", check_code="wrong"))
     try:
-        tab.on_message({"type": "ready"})
+        tab.send({"type": "ready"})
         tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("online") and "refused" in m["state"]["message"])
-        tab.on_message({"type": "save_settings", "id": 3, "settings": {"check_code": CHECK_CODE}})
+        tab.send({"type": "save_settings", "id": 3, "settings": {"check_code": CHECK_CODE}})
         assert tab.wait_for(lambda m: m["type"] == "result" and m["id"] == 3)["ok"] is True
         tab.wait_for(lambda m: m["type"] == "state" and m["state"].get("control"))
     finally:
@@ -264,8 +291,8 @@ sys.modules["orca"] = __import__("fake_orca")
 g = runpy.run_path({str(built)!r})
 import flashforge_monitor.monitor as m
 assert m.__file__.startswith("<embedded"), m.__file__
-tab = g["FlashForgeTab"]()
-assert "<html" in tab.get_ui()
+assert g["DevicePage"]().get_name() == "Adventurer 5M device page"
+assert "<html" in g["browser_page"]()
 g["FlashForgePlugin"]().register_capabilities()
 print("ok")
 """

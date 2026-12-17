@@ -1,7 +1,7 @@
 # OrcaSlicer plugin: Adventurer 5M device page
 
 OrcaSlicer's **Device** tab stays blank for FlashForge printers. This plugin (OrcaSlicer 2.5 or newer)
-fills it in. It also adds its own **Adventurer 5M** tab with the same page. The page gives you:
+fills it in. The page gives you:
 
 - progress, time left, finish time, layer, and the file name
 - nozzle, bed and chamber temperatures, with a 30-minute chart
@@ -47,7 +47,7 @@ FlashForge printers, so add it to your user printer preset's JSON file (with Orc
 ## Set up
 
 1. On the printer, turn on **LAN-only mode** (Settings → Network) and note the **CheckCode**.
-2. Open the Device tab, or the Adventurer 5M tab. Until the code is set, the warning bar at the top
+2. Open the Device tab. Until the code is set, the warning bar at the top
    has a **CheckCode** box: type it in and click **Save**.
 3. You don't need to enter the IP address. The plugin uses the selected FlashForge printer preset's
    address (Printer settings → Connection). Without one, it finds the printer on the network:
@@ -85,19 +85,23 @@ The page saves its settings to `settings.json` in the plugin's data folder
 ## How it's built
 
 `flashforge_tab.py` is the plugin, and `page.html` is the page. It reuses the web app's
-`printer.py`, `monitor.py` and `store.py` unchanged. OrcaSlicer loads a single `.py` file, so
+`printer.py`, `monitor.py`, `store.py` and `discovery.py` unchanged. OrcaSlicer loads a single `.py` file, so
 `build.py` embeds those modules and the page into one file and registers them as the
 `flashforge_monitor` package at import time.
 
 One background thread with its own asyncio loop does all the work: polling the printer, serving the
-local page, and reading and writing the settings and history. OrcaSlicer prompts for network and
-file access made from plugin callbacks, but not for work on a thread the plugin started. So the
-plugin asks only for thread permission, and its callbacks hand work to that thread.
+local page, and reading and writing the settings and history. OrcaSlicer 2.5.4 audits that thread
+too. Before any network access, the plugin declares the targets it knows of through
+`orca.request_permissions` and retries what a pending prompt refused.
 
-The page uses the same messages in both places. In the plugin tab they go through OrcaSlicer's
-`window.orca` bridge. In the Device tab, the served page gets a small replacement bridge that uses
-`fetch` and an `EventSource` stream.
+The plugin registers a single capability, a script named **Adventurer 5M device page**, because a
+plugin needs at least one capability to load. Loading the plugin starts the service, and **Run**
+in the Plugins window shows its status: the page address, which printer it uses, and whether the
+CheckCode is set.
+
+The page talks to the plugin through a small `window.orca` bridge, which the server adds to the page
+it serves. The bridge uses `fetch` and an `EventSource` stream.
 
 Tests: `tests/test_orca_plugin.py` runs the plugin against a fake `orca` module and the simulator.
-It covers the Orca tab, the local page over HTTP (including the localhost checks) and the built
-single file.
+It covers discovery, controls, the CheckCode, the local page over HTTP (including the localhost
+checks and retries) and the built single file.

@@ -6,17 +6,15 @@
 # name = "FlashForge Adventurer 5M"
 # description = "Fills OrcaSlicer's Device tab for the FlashForge Adventurer 5M: live status, temperatures, camera, pause/resume/cancel and light, with notifications when a print ends. Talks to the printer directly on your LAN. From github.com/KennethDale/flashforge-monitor."
 # author = "Kenneth Dale"
-# version = "0.3.2"
+# version = "0.4.0"
 # ///
 # pyright: reportAttributeAccessIssue=false
 # (the ``orca`` module only exists inside OrcaSlicer, so its attributes are unknown to the checker)
 """OrcaSlicer plugin: a device page for the FlashForge Adventurer 5M.
 
-The page is shown two ways:
-
-* in OrcaSlicer's **Device tab**, which loads a web page from the printer preset's
-  ``print_host_webui`` URL. The plugin serves the page itself on ``http://127.0.0.1:18898``;
-* in the plugin's own **Adventurer 5M** tab (a Pages capability).
+OrcaSlicer's **Device tab** loads a web page from the printer preset's ``print_host_webui`` URL.
+The plugin serves that page itself on ``http://127.0.0.1:18898``. Its one capability is a script
+whose **Run** (in the Plugins window) reports the plugin's status; loading it starts the service.
 
 The printer client and job tracking are flashforge-monitor's own ``printer``, ``monitor`` and
 ``store`` modules. In the installable file (built by ``plugins/orca/build.py``) they are embedded
@@ -165,7 +163,7 @@ class Service:
         self.discovered: list[dict[str, Any]] = []
         self.discovered_host = ""
         self.stored = self._read_stored()
-        self.orca_post: Reply | None = None  # the Adventurer 5M tab, once its page has loaded
+        self.listeners: list[Reply] = []  # extra receivers of every broadcast (besides the open pages)
         self.web_port = 0
         self.web_error = ""
         self.monitor: Monitor | None = None
@@ -398,6 +396,29 @@ class Service:
             "web_error": self.web_error,
         }
 
+    def status_text(self) -> str:
+        """A short summary for the Plugins window (read from another thread: a snapshot is enough)."""
+        s = self.settings
+        source = {
+            "settings": "set in the plugin",
+            "preset": "from the printer preset",
+            "discovered": "found on the network",
+        }
+        lines = [
+            f"Device tab page: http://127.0.0.1:{self.web_port}/"
+            if self.web_port
+            else (self.web_error or "Device tab page: starting"),
+            f"Printer: {s['host']} ({source.get(s['host_source'], '')})" if s["host"] else "Printer: none found",
+        ]
+        state = self.monitor.snapshot() if self.monitor else {}
+        if state:
+            lines.append(
+                f"Status: {state.get('phase', 'unknown')}" + (f" - {state['message']}" if state.get("message") else "")
+            )
+        if not s["check_code"]:
+            lines.append("CheckCode: not set (enter it in the Device tab)")
+        return "\n".join(lines)
+
     def history(self) -> list[dict[str, Any]]:
         if not self.store:
             return []
@@ -406,9 +427,9 @@ class Service:
         return []
 
     def broadcast(self, msg: dict[str, Any]) -> None:
-        if self.orca_post:
+        for listener in list(self.listeners):
             with contextlib.suppress(Exception):
-                self.orca_post(msg)
+                listener(msg)
         for queue in list(self._clients.values()):
             _offer(queue, msg)
 
@@ -601,13 +622,12 @@ def preset_printer_host() -> str:
         return ""
 
 
-class FlashForgeTab(orca.pages.PagesPluginCapabilityBase):
+class DevicePage(orca.script.ScriptPluginCapabilityBase):
+    """Runs the service for the plugin's lifetime. **Run** in the Plugins window reports its status."""
+
     # pybind11 bases need their own __init__ to run, so no __init__ here: state is set in on_load.
     def get_name(self) -> str:
-        return "Adventurer 5M"
-
-    def get_ui(self) -> str:
-        return _page()
+        return "Adventurer 5M device page"
 
     def get_default_config(self) -> dict[str, Any]:
         return dict(DEFAULTS)
@@ -623,22 +643,18 @@ class FlashForgeTab(orca.pages.PagesPluginCapabilityBase):
     def on_unload(self) -> None:
         service = getattr(self, "_service", None)
         if service:
-            service.orca_post = None
             service.stop()
+
+    def execute(self) -> Any:
+        service: Service | None = getattr(self, "_service", None)
+        if not service:
+            return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "The plugin is not running.")
+        return orca.ExecutionResult.success(service.status_text())
 
     def _notify(self, kind: str, text: str) -> None:
         levels = orca.host.ui.NotificationLevel
         level = levels.ErrorNotificationLevel if kind == "error" else levels.RegularNotificationLevel
         orca.host.ui.push_notification(level, f"Adventurer 5M: {text}")
-
-    def on_message(self, data: Any) -> None:
-        service: Service | None = getattr(self, "_service", None)
-        if not service or not isinstance(data, dict):
-            return
-        if data.get("type") == "ready":
-            service.orca_post = self.post_message
-            service.set_preset_host(preset_printer_host())
-        service.submit(data, self.post_message)
 
     def on_lifecycle_event(self, event: Any, ctx: Any) -> None:
         # Another printer preset may point at another printer.
@@ -658,4 +674,4 @@ class FlashForgePlugin(orca.base):
         if host:
             sockets += [f"('{host}', {DEFAULTS['tcp_port']})", f"('{host}', {DEFAULTS['api_port']})"]
         orca.request_permissions(threading=True, network_socket=sockets)
-        orca.register_capability(FlashForgeTab)
+        orca.register_capability(DevicePage)
